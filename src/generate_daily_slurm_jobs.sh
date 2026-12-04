@@ -30,7 +30,7 @@ for (( day=1; day<=total_days; day++ )); do
     yyyymmdd="${YEAR}${MONTH}${day_str}"
     script_file="${SCRIPT_DIR}/runfcst_day${day_str}.slurm"
 
-    cat <<EOF > ${script_file}
+    cat <<EOF > "${script_file}"
 #!/bin/bash
 #SBATCH --job-name=aida_fcst_${day_str}
 #SBATCH --account=epic
@@ -128,7 +128,7 @@ rm -rf \${WORKDIR}
 echo "[SUCCESS] Forecast rollout for Day ${day_str} (\${YYYYMMDD}) completed!"
 EOF
 
-    sbatch ${script_file}
+    sbatch "${script_file}"
 done
 
 echo "[SUCCESS] Generated ${total_days} Slurm scripts under '${SCRIPT_DIR}/'."

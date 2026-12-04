@@ -6,13 +6,14 @@ Generates 2D global spatial maps for analysis increments and error distributions
 using Cartopy and Matplotlib.
 """
 
-import os
 import argparse
-import numpy as np
-import xarray as xr
-import matplotlib.pyplot as plt
+import os
+
 import cartopy.crs as ccrs
 import cartopy.feature as cfeature
+import matplotlib.pyplot as plt
+import numpy as np
+import xarray as xr
 
 
 def create_spatial_plot(

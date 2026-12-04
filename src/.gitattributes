@@ -1,0 +1,5 @@
+# Shell and Slurm scripts must keep LF endings (CRLF breaks bash line
+# continuations and heredocs), even on Windows checkouts.
+*.sh    text eol=lf
+*.slurm text eol=lf
+*.env   text eol=lf

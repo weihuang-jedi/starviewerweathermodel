@@ -6,10 +6,10 @@ Differentiable HMS (12 Channels) Forward Operator
 supporting 3D terrain-following geometric heights (h_3d).
 """
 
+import numpy as np
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
-import numpy as np
 
 HMS_PEAK_ALTITUDES_M = np.array(
     [

@@ -26,7 +26,7 @@ fi
 
 python utils/evaluate_aida_forecast.py \
   -f ${fcst_file} \
-  -t ${truth_file} \
+  -t "${truth_file}" \
   -c metrics_f0${fcst_length}.csv \
   -p metrics_f0${fcst_length}_profile.png
 

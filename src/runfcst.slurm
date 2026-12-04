@@ -9,8 +9,9 @@
 #SBATCH --export=NONE
 
 SVGHOME=/scratch5/purged/Wei.Huang/src/starviewerweathermodel
-source ${SVGHOME}/svg.env
-cd ${SVGHOME}/src
+# shellcheck source=/dev/null
+source "${SVGHOME}/svg.env"
+cd "${SVGHOME}/src" || exit 1
 
 if [ -f checkpoints/aida_gnn_surrogate_logstate.pt ]; then
     n=0
@@ -25,15 +26,14 @@ gnn_chpt=checkpoints/aida_gnn.pt
 # Define execution parameters
 YEAR="2026"
 MONTH="01"
-DAYS_IN_MONTH=31
 STEPS=20        # 20 steps x 6h = 120h (5-day forecast)
 MAX_JOBS=4      # number of concurrent forecast rollouts via GNU xargs
 
 # Create temporary work dir for command dispatch
 WORKDIR="tmp_job_dispatch_${SLURM_JOB_ID:-manual}"
-mkdir -p ${WORKDIR}
+mkdir -p "${WORKDIR}"
 CMD_FILE="${WORKDIR}/forecast_commands.txt"
-rm -f ${CMD_FILE}
+rm -f "${CMD_FILE}"
 
 echo "[ROLLOUT] Generating monthly forecast commands for ${YEAR}-${MONTH} (00, 06, 12, 18z)..."
 
@@ -70,11 +70,11 @@ run_single_forecast() {
         
         python scripts/run_aida_forecast.py \
           -e ../graph/graph-grid/icosahedral_edge_index_m6.pt \
-          -k ${gnn_ckpt} \
-          -s ${forecast_steps} \
-          -m ${prev_file} \
-          -z ${zero_file} \
-          -o ${out_pattern}
+          -k "${gnn_ckpt}" \
+          -s "${forecast_steps}" \
+          -m "${prev_file}" \
+          -z "${zero_file}" \
+          -o "${out_pattern}"
       fi
     fi
 }
@@ -91,18 +91,18 @@ fi
 # Build initial command queue for all 124 cycles in the month
 mn=$((10#$MONTH))
 day=1
-while [ $day -le ${dayinmonth[mn]} ]
+while [ "$day" -le "${dayinmonth[mn]}" ]
 do
-    yyyymmdd="${YEAR}${MONTH}${day}"
+    yyyymmdd=$(printf "%s%s%02d" "${YEAR}" "${MONTH}" "${day}")
     
     for hour in 00 06 12 18
     do
-        echo "run_single_forecast ${yyyymmdd} ${hour} ${gnn_chpt} ${STEPS}" >> ${CMD_FILE}
+        echo "run_single_forecast ${yyyymmdd} ${hour} ${gnn_chpt} ${STEPS}" >> "${CMD_FILE}"
     done
     day=$(( day + 1 ))
 done
 
-TOTAL_JOBS=$(wc -l < ${CMD_FILE})
+TOTAL_JOBS=$(wc -l < "${CMD_FILE}")
 echo "=============================================================================="
 echo " STARTING PARALLEL MONTHLY FORECAST ROLLOUT ENGINE"
 echo " Total Initializations : ${TOTAL_JOBS} cycles"
@@ -114,8 +114,8 @@ set -x
 
 # Execute 8 jobs concurrently using GNU xargs
 # time xargs -a ${CMD_FILE} -P ${MAX_JOBS} -n 1 -I {} bash -c "{}"
-time xargs -a ${CMD_FILE} -P ${MAX_JOBS} -L 1 bash -c '"$@"' _
+time xargs -a "${CMD_FILE}" -P "${MAX_JOBS}" -L 1 bash -c '"$@"' _
 
 set +x
-rm -rf ${WORKDIR}
+rm -rf "${WORKDIR}"
 echo "[SUCCESS] All monthly forecast rollouts completed!"

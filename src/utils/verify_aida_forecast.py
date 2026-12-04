@@ -10,9 +10,9 @@ and computes trajectory error growth across forecast lead times (+0h, +6h, +12h,
 import argparse
 import os
 import sys
+
 import numpy as np
 import xarray as xr
-
 
 # Standard expected log-state variables
 EXPECTED_VARS = [

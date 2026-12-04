@@ -10,15 +10,16 @@
 
 # SVGHOME=/scratch4/NAGAPE/epic/Wei.Huang/src/starviewerweathermodel
 SVGHOME=/scratch5/purged/Wei.Huang/src/starviewerweathermodel
-source ${SVGHOME}/svg.env
-cd ${SVGHOME}/src
+# shellcheck source=/dev/null
+source "${SVGHOME}/svg.env"
+cd "${SVGHOME}/src" || exit 1
 
 set -x
 
 yyyymm=202607
 
 time python utils/plot_monthly_mean_verification.py \
-  --fcst_dir output-202607 \
+  --fcst_dir "output-${yyyymm}" \
   --truth_dir ../data/icosahedral-truth \
-  --out_dir plots_monthly_mean/202607
+  --out_dir "plots_monthly_mean/${yyyymm}"
 

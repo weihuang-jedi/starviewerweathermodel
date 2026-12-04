@@ -9,13 +9,14 @@ and 5-channel static topography features (Elevation, LSM, Roughness z0, cos_SZA,
 Target is Ground Truth Analysis A_0h.
 """
 
-import os
 import glob
-import numpy as np
-import xarray as xr
-import torch
-from torch.utils.data import Dataset
+import os
 from datetime import datetime
+
+import numpy as np
+import torch
+import xarray as xr
+from torch.utils.data import Dataset
 
 
 def compute_solar_zenith_angle(

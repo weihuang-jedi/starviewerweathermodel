@@ -7,11 +7,12 @@ Executes multi-step forecast rollouts and exports complete NetCDF files
 cloned directly from the truth/initial NetCDF dataset structure and attributes.
 """
 
+import argparse
 import os
 import sys
-import argparse
-import numpy as np
+
 import netCDF4 as nc
+import numpy as np
 import torch
 
 # Ensure src directory is in path
@@ -315,7 +316,7 @@ def run_forecast():
     checkpoint = torch.load(args.checkpoint, map_location=device)
     state_dict = checkpoint.get("model_state_dict", checkpoint)
 
-    num_layers = 8 if any("gnn_layers.4" in k for k in state_dict.keys()) else 4
+    num_layers = 8 if any("gnn_layers.4" in k for k in state_dict) else 4
 
     model = IcosahedralGNNSurrogate(
         in_vars=14,

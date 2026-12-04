@@ -15,10 +15,10 @@ Enforces physical consistency using:
   9. Conventional & Radiance Forward Operator Observation Penalties
 """
 
+import numpy as np
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
-import numpy as np
 
 
 def build_icosahedral_differential_operators(

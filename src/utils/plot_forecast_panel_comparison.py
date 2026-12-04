@@ -14,14 +14,14 @@ Panels:
 
 import argparse
 import os
-import numpy as np
-import xarray as xr
-import matplotlib.pyplot as plt
+import warnings
+
 import cartopy.crs as ccrs
 import cartopy.feature as cfeature
+import matplotlib.pyplot as plt
+import numpy as np
+import xarray as xr
 from scipy.interpolate import griddata
-
-import warnings
 
 warnings.filterwarnings("ignore", category=UserWarning, module="cartopy")
 
@@ -214,12 +214,7 @@ def make_comparison_panel_plot(
             vmax_state = 1000.0
             vlim_total = 50.0
             vlim_error = 50.0
-        elif var_name == "U":
-            vmin_state = -50.0
-            vmax_state = 50.0
-            vlim_total = 20.0
-            vlim_error = 20.0
-        elif var_name == "V":
+        elif var_name == "U" or var_name == "V":
             vmin_state = -50.0
             vmax_state = 50.0
             vlim_total = 20.0

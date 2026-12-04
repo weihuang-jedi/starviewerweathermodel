@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 # Save as scripts/find_corrupted_zarr_triples.py
 
-import xarray as xr
 import numpy as np
+import xarray as xr
 
 zarr_path = "../data/icosahedral_logstate.zarr"
 print(f"Scanning Zarr store at: {zarr_path}")

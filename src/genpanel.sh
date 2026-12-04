@@ -24,7 +24,7 @@ truth_file=${truth_dir}/icosahedral_logstate_m6.${fcst_date}.t${fcst_hour}z.${re
 
 python utils/plot_forecast_panel_comparison.py \
   -f ${fcst_file} \
-  -t ${truth_file} \
+  -t "${truth_file}" \
   -z ${base_file} \
   -l 10 \
   -o forecast_surface_comparison_panel.png

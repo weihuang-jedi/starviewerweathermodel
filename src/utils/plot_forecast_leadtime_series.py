@@ -12,15 +12,15 @@ Usage:
 """
 
 import argparse
-import os
 import glob
+import os
 import re
+import warnings
 from datetime import datetime, timedelta
+
+import matplotlib.pyplot as plt
 import numpy as np
 import xarray as xr
-import matplotlib.pyplot as plt
-
-import warnings
 
 warnings.filterwarnings("ignore")
 

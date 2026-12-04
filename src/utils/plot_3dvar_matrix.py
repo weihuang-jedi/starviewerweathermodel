@@ -6,10 +6,11 @@ Safely handles non-finite values (NaN/Inf), constant field slices, and unstructu
 
 import argparse
 from pathlib import Path
-import numpy as np
-import xarray as xr
+
 import matplotlib.pyplot as plt
 import matplotlib.tri as tri
+import numpy as np
+import xarray as xr
 
 
 def inspect_netcdf_sanitizations(ds: xr.Dataset):

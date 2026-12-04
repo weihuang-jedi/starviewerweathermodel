@@ -5,10 +5,10 @@ models/iasi.py
 Differentiable IASI Forward Radiance Operator supporting 3D terrain-following heights (h_3d).
 """
 
+import numpy as np
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
-import numpy as np
 
 
 class DifferentiableIASIOperator(nn.Module):

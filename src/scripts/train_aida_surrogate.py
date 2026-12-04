@@ -13,8 +13,9 @@ import argparse
 import os
 import sys
 import time
-import yaml
 import warnings
+
+import yaml
 
 # Prevent C-library threading deadlocks in NetCDF4/HDF5/Zarr
 os.environ["OMP_NUM_THREADS"] = "1"
@@ -28,24 +29,24 @@ import torch.nn.functional as F
 from torch.utils.data import DataLoader
 
 from models import (
+    AIDASurrogateLoss,
+    IcosahedralGNNSurrogate,
     LogState4DForecastDataset,
+    M4MeshOperators,
     SyntheticAIDAStateDataset,
+    build_icosahedral_differential_operators,
     generate_or_load_edge_index,
     generate_vertical_edge_index,
-    IcosahedralGNNSurrogate,
-    AIDASurrogateLoss,
-    M4MeshOperators,
-    build_icosahedral_differential_operators,
 )
+from models.ahicsr import DifferentiableAHICSROperator
 from models.amsua import DifferentiableAMSUAOperator
-from models.iasi import DifferentiableIASIOperator
-from models.hms import DifferentiableHMSOperator
 from models.atms import DifferentiableATMSOperator
 from models.cris import DifferentiableCrISOperator
-from models.seviri import DifferentiableSEVIRIOperator
 from models.gsrasr import DifferentiableGSRASROperator
 from models.gsrcsr import DifferentiableGSRCSROperator
-from models.ahicsr import DifferentiableAHICSROperator
+from models.hms import DifferentiableHMSOperator
+from models.iasi import DifferentiableIASIOperator
+from models.seviri import DifferentiableSEVIRIOperator
 
 # Suppress PyTorch AMP deprecation warnings globally
 warnings.filterwarnings("ignore", category=FutureWarning, module="torch.cuda.amp")
@@ -54,7 +55,7 @@ warnings.filterwarnings("ignore", category=FutureWarning, module="torch.cuda.amp
 def load_config(config_path: str) -> dict:
     if not os.path.exists(config_path):
         raise FileNotFoundError(f"[ERROR] Config file not found at: '{config_path}'")
-    with open(config_path, "r") as f:
+    with open(config_path) as f:
         return yaml.safe_load(f)
 
 
@@ -337,7 +338,7 @@ def train_epoch(
             optimizer.zero_grad()
 
         if not epoch_losses:
-            epoch_losses = {k: 0.0 for k in metrics.keys()}
+            epoch_losses = dict.fromkeys(metrics.keys(), 0.0)
 
         for k, v in metrics.items():
             epoch_losses[k] += v / num_batches

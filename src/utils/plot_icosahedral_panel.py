@@ -9,13 +9,13 @@ icosahedral NetCDF dataset without Date Line / Pacific seam triangulation stripe
 
 import argparse
 import os
-import numpy as np
-import xarray as xr
 
-import matplotlib.pyplot as plt
-import matplotlib.tri as mtri
 import cartopy.crs as ccrs
 import cartopy.feature as cfeature
+import matplotlib.pyplot as plt
+import matplotlib.tri as mtri
+import numpy as np
+import xarray as xr
 
 
 def plot_icosahedral_level_panel(

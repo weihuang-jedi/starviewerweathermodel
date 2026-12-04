@@ -7,7 +7,7 @@ fcst_length=24
 res="0p25"
 
 output_dir="output/${init_date}/t${init_hour}z"
-fcst_file=${output_dir}/fcst.0p25.f0${fcst_length}.nc
+fcst_file=${output_dir}/fcst.${res}.f0${fcst_length}.nc
 
 set -x
 

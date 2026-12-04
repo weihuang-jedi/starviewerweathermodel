@@ -6,10 +6,10 @@ Differentiable GSRCSR (GOES ABI Clear-Sky Radiance, 7 Channels) Forward Operator
 supporting 3D terrain-following geometric heights (h_3d).
 """
 
+import numpy as np
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
-import numpy as np
 
 GSRCSR_PEAK_ALTITUDES_M = np.array(
     [9000.0, 6000.0, 4000.0, 10500.0, 100.0, 100.0, 500.0], dtype=np.float32

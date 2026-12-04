@@ -7,10 +7,11 @@ set -x
 # exit 1
 
 # 1. Change to working directory
-cd /scratch3/NAGAPE/epic/Wei.Huang/src/starviewerdataassimilation/aida
+cd /scratch3/NAGAPE/epic/Wei.Huang/src/starviewerdataassimilation/aida || exit 1
 #cd /scratch5/purged/Wei.Huang/src/starviewerdataassimilation/aida
 
 # 2. Activate Conda environment
+# shellcheck source=/dev/null
 source /scratch4/NAGAPE/epic/Wei.Huang/src/starviewerdataassimilation/svg.env
 
 yyyymmdd=20250106

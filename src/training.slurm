@@ -12,8 +12,9 @@
 
 # SVGHOME=/scratch4/NAGAPE/epic/Wei.Huang/src/starviewerweathermodel
 SVGHOME=/scratch5/purged/Wei.Huang/src/starviewerweathermodel
-source ${SVGHOME}/svg.env
-cd ${SVGHOME}/src
+# shellcheck source=/dev/null
+source "${SVGHOME}/svg.env"
+cd "${SVGHOME}/src" || exit 1
 
 if [ -f checkpoints/aida_gnn_surrogate_logstate.pt ]; then
    n=0

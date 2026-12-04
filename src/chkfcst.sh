@@ -38,7 +38,7 @@ do
 	    fcst_str=$(printf "%03d" $fcst_hour)
 	    fcst_hour=$(( fcst_hour + fcst_interval ))
             fcstfile="${out_dir}/fcst.0p25.f${fcst_str}.nc"
-            if [ ! -f ${fcstfile} ]
+            if [ ! -f "${fcstfile}" ]
 	    then
                 echo "fcstfile: ${fcstfile} missing. stop"
                 exit 1

@@ -5,8 +5,18 @@ target-version = "py39"
 extend-exclude = ["*.md"]  # do not touch code snippets in docs
 
 [lint]
-# E/W: pycodestyle (PEP 8), F: pyflakes
-select = ["E", "W", "F"]
+select = [
+    "E", "W",  # pycodestyle (PEP 8)
+    "F",       # pyflakes
+    "I",       # isort: import ordering
+    "UP",      # pyupgrade: modern syntax
+    "B",       # flake8-bugbear: likely bugs
+    "C4",      # flake8-comprehensions
+    "SIM",     # flake8-simplify
+]
+ignore = [
+    "SIM108",  # if/else -> ternary often hurts readability of long expressions
+]
 
 [lint.pycodestyle]
 # Allow long log messages, docstrings and comments the formatter cannot wrap

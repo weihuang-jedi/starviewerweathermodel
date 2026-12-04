@@ -13,12 +13,13 @@
 
 # SVGHOME=/scratch4/NAGAPE/epic/Wei.Huang/src/starviewerweathermodel
 SVGHOME=/scratch5/purged/Wei.Huang/src/starviewerweathermodel
-source ${SVGHOME}/svg.env
-cd ${SVGHOME}/src
+# shellcheck source=/dev/null
+source "${SVGHOME}/svg.env"
+cd "${SVGHOME}/src" || exit 1
 
 if [ -f checkpoints/aida_gnn.pt ]; then
    n=0
-   while [ -f checkpoints/aida_gnn${n}.pt ]; do
+   while [ -f checkpoints/aida_gnn_${n}.pt ]; do
       n=$(( n + 1 ))
    done
    mv checkpoints/aida_gnn.pt checkpoints/aida_gnn_${n}.pt
@@ -55,7 +56,7 @@ python scripts/run_aida_forecast.py \
   -e ../graph/graph-grid/icosahedral_edge_index_m6.pt \
   -k ${gnn_chpt} \
   -s ${rollout_steps} \
-  -m ${m06h_file} \
-  -z ${zero_file} \
-  -o ${output_dir}/fcst.${res}.f{lead:03d}.nc
+  -m "${m06h_file}" \
+  -z "${zero_file}" \
+  -o "${output_dir}/fcst.${res}.f{lead:03d}.nc"
 

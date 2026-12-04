@@ -5,10 +5,10 @@ models/amsua.py
 Differentiable AMSU-A Forward Radiance Operator supporting 3D terrain-following heights (h_3d).
 """
 
+import numpy as np
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
-import numpy as np
 
 # AMSU-A 15 Channels: Peak altitudes (m) and weighting widths (m)
 AMSUA_PEAK_ALTITUDES_M = np.array(

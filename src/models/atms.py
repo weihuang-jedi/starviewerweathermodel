@@ -6,10 +6,10 @@ Differentiable ATMS (Advanced Technology Microwave Sounder, 22 Channels) Forward
 supporting 3D terrain-following geometric heights (h_3d).
 """
 
+import numpy as np
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
-import numpy as np
 
 # ATMS 22 Channels: Peak altitudes (m) and weighting widths (m)
 ATMS_PEAK_ALTITUDES_M = np.array(

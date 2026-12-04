@@ -4,9 +4,10 @@ HPC-Compatible Markdown to DOCX & PDF Converter.
 Requires 'pandoc' (via conda) and optionally 'weasyprint' for PDF generation.
 """
 
-import sys
 import shutil
+import sys
 from pathlib import Path
+
 import pypandoc
 
 

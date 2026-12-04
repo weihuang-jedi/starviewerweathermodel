@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-import os
 import argparse
+import os
+
 import numpy as np
 import xarray as xr
 from scipy.interpolate import LinearNDInterpolator, NearestNDInterpolator
@@ -84,7 +85,7 @@ def regrid_dataset(
     print(f"[AIDA REGRID] Opening dataset: {input_file}")
     ds = xr.open_dataset(input_file)
 
-    num_nodes = ds.dims["node"] if "node" in ds.dims else None
+    num_nodes = ds.sizes.get("node")
 
     if grid_file:
         if not os.path.exists(grid_file):

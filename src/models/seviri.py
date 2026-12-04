@@ -5,10 +5,10 @@ models/seviri.py
 Differentiable SEVIRI Forward Radiance Operator supporting 3D terrain-following heights (h_3d).
 """
 
+import numpy as np
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
-import numpy as np
 
 SEVIRI_PEAK_ALTITUDES_M = np.array(
     [100.0, 8000.0, 4800.0, 100.0, 100.0, 100.0, 500.0, 3000.0], dtype=np.float32

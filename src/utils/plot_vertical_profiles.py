@@ -9,9 +9,10 @@ across all 32 model levels for each state variable.
 
 import argparse
 import os
-import pandas as pd
+
 import matplotlib.pyplot as plt
 import numpy as np
+import pandas as pd
 
 
 def plot_vertical_metrics(csv_path: str, output_dir: str):
