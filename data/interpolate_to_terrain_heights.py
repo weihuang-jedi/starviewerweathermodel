@@ -226,6 +226,15 @@ class TerrainHeightInterpolator:
         }
         interpolated_fields["p"] = np.empty((n_targets, n_spatial), dtype=np.float32)
 
+        # Read and height-sort each active variable once (loop-invariant across
+        # target levels) instead of re-reading it for every target level.
+        var_sorted_2d_map = {
+            key: np.take_along_axis(
+                isobaric_ds[var_map[key]].values, sort_idx, axis=0
+            ).reshape(n_levs, n_spatial)
+            for key in active_keys
+        }
+
         # --- FAST VECTORIZED 2D INTERPOLATION ---
         # Find upper bounding index for each target level in z_2d using searchsorted
         for t_idx in range(n_targets):
@@ -251,10 +260,7 @@ class TerrainHeightInterpolator:
 
             # Vectorized linear interpolation for active fields
             for key in active_keys:
-                var_val = isobaric_ds[var_map[key]].values
-                var_sorted_2d = np.take_along_axis(var_val, sort_idx, axis=0).reshape(
-                    n_levs, n_spatial
-                )
+                var_sorted_2d = var_sorted_2d_map[key]
 
                 v0 = var_sorted_2d[idx_lower, s_indices]
                 v1 = var_sorted_2d[idx_upper, s_indices]

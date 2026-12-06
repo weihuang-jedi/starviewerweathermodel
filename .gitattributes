@@ -3,3 +3,4 @@
 *.sh    text eol=lf
 *.slurm text eol=lf
 *.env   text eol=lf
+svg.local.env.example text eol=lf

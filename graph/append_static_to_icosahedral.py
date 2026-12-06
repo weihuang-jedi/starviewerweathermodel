@@ -29,17 +29,22 @@ class IcosahedralStaticAppender:
         mesh_lats = self.ds_mesh["latitude"].values
         mesh_lons = self.ds_mesh["longitude"].values
 
-        # Enforce 0-360 longitude alignment matching ETOPO standard grid bounds
-        mesh_lon_converted = np.mod(mesh_lons, 360)
-
-        # 2. Package destination coordinates into xarray lookup structures
-        target_lon = xr.DataArray(mesh_lon_converted, dims=["node"])
-        target_lat = xr.DataArray(mesh_lats, dims=["node"])
-
-        # 3. Detect coordinate keys inside the ETOPO dataset dynamically
+        # 2. Detect coordinate keys inside the ETOPO dataset dynamically
         etopo_lon_key = "lon" if "lon" in self.ds_etopo.coords else "longitude"
         etopo_lat_key = "lat" if "lat" in self.ds_etopo.coords else "latitude"
         elv_var = "z" if "z" in self.ds_etopo.data_vars else "elevation"
+
+        # Match the mesh longitudes to the ETOPO convention (same rule as
+        # data/interpolate_to_terrain_heights.py): ETOPO on [-180, 180] needs
+        # mesh longitudes > 180 wrapped to negative values; otherwise use 0-360.
+        if float(self.ds_etopo[etopo_lon_key].min()) < 0:
+            mesh_lon_converted = np.where(mesh_lons > 180, mesh_lons - 360, mesh_lons)
+        else:
+            mesh_lon_converted = np.mod(mesh_lons, 360)
+
+        # 3. Package destination coordinates into xarray lookup structures
+        target_lon = xr.DataArray(mesh_lon_converted, dims=["node"])
+        target_lat = xr.DataArray(mesh_lats, dims=["node"])
 
         print(
             f"[STAGE 3] Interpolating topographic altitude mapping via variable '{elv_var}'..."
@@ -52,11 +57,28 @@ class IcosahedralStaticAppender:
             )
             .values
         )
+        # Nodes outside the ETOPO coordinate range interpolate to NaN; many NaNs
+        # mean the lon/lat conventions of mesh and ETOPO do not match.
+        num_nodes = node_elevation.size
+        num_nan = int(np.isnan(node_elevation).sum())
+        print(f"[STAGE 3] Interpolation NaN nodes: {num_nan} / {num_nodes}")
+        if num_nan > 0.01 * num_nodes:
+            raise RuntimeError(
+                f"[ERROR] {num_nan} of {num_nodes} mesh nodes ({num_nan / num_nodes:.1%}) "
+                "got NaN elevation from ETOPO interpolation; the mesh and ETOPO "
+                "longitude/latitude conventions probably do not match."
+            )
         node_elevation = np.nan_to_num(node_elevation, nan=0.0)
 
-        # 4. Derive binary land-sea mask natively from structural relief bounds
+        # 4. Derive binary land-sea mask natively from structural relief bounds.
+        # Known limitation: land below sea level (e.g. Dead Sea, Caspian
+        # depression) is classified as ocean by this elevation >= 0 rule.
         print("[STAGE 4] Deriving physical land-sea binary masks...")
         node_land_mask = np.where(node_elevation >= 0.0, 1.0, 0.0)
+        print(
+            f"[STAGE 4] Land fraction: {node_land_mask.mean():.3f} "
+            "(expected ~0.29 for Earth)"
+        )
 
         # 5. Inject variables cleanly back into the master dataset structure
         print("[STAGE 5] Packaging updated attributes into UGRID NetCDF...")

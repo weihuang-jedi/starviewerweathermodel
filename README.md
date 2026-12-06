@@ -66,6 +66,16 @@ git push -u origin develop
       python -c "import xarray as xr; ds = xr.open_zarr('/scratch4/NAGAPE/epic/Wei.Huang/src/starviewergraphcast/data/starviewergraphcast-zarr/global_icosahedral_m4.zarr'); print([v for v in ds.data_vars if 'icosahedral' in v or len(ds[v].dims) >= 2])"
 ['elevation', 'face_nodes', 'icosahedral_mesh', 'land_sea_mask', 'p_icosahedral', 'q_icosahedral', 't_icosahedral', 'u_icosahedral', 'v_icosahedral', 'w_icosahedral', 'x_cartesian', 'y_cartesian', 'z_cartesian']
 
+   Training notes (current entry point: `cd src && python -u scripts/train_aida_surrogate.py -c configs/config.yaml`, or `sbatch training.slurm`):
+
+   - Samples are 6 h forecast pairs `[X(t-6h), X(t)] -> X(t+6h)`, the same as the forecast rollout. Windows that cross a gap in the Zarr time axis are skipped (the kept/skipped counts are printed at start-up).
+   - `dataset.rollout_steps` (1 or 2, default 1): 2 adds a t+12h push-forward loss on `[X(t), X_pred(t+6h)]`, at roughly 2x the activation memory.
+   - A missing `paths.zarr_path` is an error. `--synthetic` runs a dry run on random data, writes `*_synthetic.pt` checkpoints and never resumes.
+   - `model.num_levels` is authoritative; `mesh.num_levels` is a legacy alias and must match if set. The Zarr level count must match too.
+   - Checkpoints carry `format_version`. Training refuses to resume from older checkpoints (no `format_version`); remove `training.resume_checkpoint` and move an old `checkpoints/aida_gnn.pt` away, because training otherwise resumes from `paths.checkpoint_path`. The forecast only warns.
+   - Pentagons are mesh nodes 0-11; training and forecast check their latitudes and stop if the mesh ordering differs.
+   - `append_static_to_icosahedral.py` now matches the mesh longitudes to the ETOPO convention (the western hemisphere previously got elevation 0 / land). Regenerate the mesh static fields, then the logstate files, then the Zarr store before retraining.
+
 
 8. forecast/inference
 

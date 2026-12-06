@@ -1,14 +1,21 @@
 #!/usr/bin/env python3
 """
-scripts/verify_aida_forecast.py
---------------------------------
+utils/verify_aida_forecast.py
+------------------------------
 Diagnostic and verification script for AIDA 4D Terrain-Following NetCDF Forecast Rollouts.
 Inspects structure, verifies physical variable boundaries, detects NaNs/Infs,
 and computes trajectory error growth across forecast lead times (+0h, +6h, +12h, ...).
+
+Accepts either one multi-lead file (with a ``lead_time`` dimension) or the
+per-lead files written by run_aida_forecast.py, e.g.
+  python utils/verify_aida_forecast.py -f output/20260101/t12z/fcst.0p25.f*.nc
+Per-lead files are ordered by their ``lead_time`` variable (falling back to
+fLLL in the file name) and stacked along a ``lead_time`` dimension.
 """
 
 import argparse
 import os
+import re
 import sys
 
 import numpy as np
@@ -37,17 +44,97 @@ PHYSICAL_BOUNDS = {
 }
 
 
-def inspect_forecast_rollout(nc_file: str):
-    if not os.path.exists(nc_file):
-        print(f"[ERROR] Forecast NetCDF file not found: '{nc_file}'")
+# Per-file time variables dropped before stacking per-lead files.
+PER_FILE_TIME_VARS = (
+    "time",
+    "valid_time",
+    "step",
+    "forecast_reference_time",
+    "lead_time",
+)
+
+
+def _lead_hours(ds: xr.Dataset, nc_file: str):
+    """Lead time in hours: the ``lead_time`` variable, else ``valid_time`` -
+    ``forecast_reference_time``, else fLLL in the file name. (``time`` is X0
+    in run_aida_forecast.py output and is not used here.)"""
+    if "lead_time" in ds and ds["lead_time"].size == 1:
+        value = np.asarray(ds["lead_time"].values).reshape(-1)[0]
+        if np.isfinite(value):
+            return int(round(float(value)))
+    if (
+        "valid_time" in ds
+        and "forecast_reference_time" in ds
+        and ds["valid_time"].size == 1
+        and ds["forecast_reference_time"].size == 1
+    ):
+        valid = np.asarray(ds["valid_time"].values).reshape(-1)[0]
+        ref = np.asarray(ds["forecast_reference_time"].values).reshape(-1)[0]
+        if np.issubdtype(np.asarray(valid).dtype, np.datetime64) and np.issubdtype(
+            np.asarray(ref).dtype, np.datetime64
+        ):
+            return int(round((valid - ref) / np.timedelta64(1, "h")))
+    match = re.search(r"f(\d{3,})\.nc$", os.path.basename(nc_file))
+    return int(match.group(1)) if match else None
+
+
+def open_rollout(nc_files):
+    """Return (stacked dataset with a lead_time dim, metadata dataset)."""
+    missing = [f for f in nc_files if not os.path.exists(f)]
+    if missing:
+        print(f"[ERROR] Forecast NetCDF file(s) not found: {missing}")
         sys.exit(1)
+
+    datasets = [xr.open_dataset(f, decode_timedelta=False) for f in nc_files]
+    if len(datasets) == 1 and "lead_time" in datasets[0].dims:
+        return datasets[0], datasets[0]
+
+    leads = [_lead_hours(ds, f) for ds, f in zip(datasets, nc_files)]
+    unknown = [f for f, lead in zip(nc_files, leads) if lead is None]
+    if unknown:
+        print(
+            f"[ERROR] Cannot determine the lead time of {unknown} (no lead_time "
+            "variable and no fLLL in the file name)."
+        )
+        sys.exit(1)
+    if len(set(leads)) != len(leads):
+        print(f"[ERROR] Duplicate lead times among the input files: {sorted(leads)}")
+        sys.exit(1)
+
+    order = np.argsort(leads)
+    parts = []
+    for i in order:
+        ds = datasets[i]
+        state_vars = [
+            v
+            for v in EXPECTED_VARS
+            + [v.replace("_icosahedral", "") for v in EXPECTED_VARS]
+            if v in ds.data_vars
+        ]
+        sub = ds[state_vars].drop_vars(
+            [c for c in PER_FILE_TIME_VARS if c in ds[state_vars].coords]
+        )
+        parts.append(sub.expand_dims(lead_time=[leads[i]]))
+    # Load the stacked state into memory, then close every per-lead file except
+    # the one kept for the structural/metadata audit (closed by the caller).
+    stacked = xr.concat(parts, dim="lead_time").load()
+    ds_meta = datasets[order[0]]
+    for ds in datasets:
+        if ds is not ds_meta:
+            ds.close()
+    return stacked, ds_meta
+
+
+def inspect_forecast_rollout(nc_files):
+    if isinstance(nc_files, str):
+        nc_files = [nc_files]
 
     print("=" * 110)
     print(" AIDA MULTI-STEP FORECAST ROLLOUT VERIFICATION DIAGNOSTIC")
-    print(f" Target NetCDF File: '{nc_file}'")
+    print(f" Target NetCDF File(s): {len(nc_files)} file(s), first '{nc_files[0]}'")
     print("=" * 110)
 
-    ds = xr.open_dataset(nc_file)
+    ds, ds_meta = open_rollout(nc_files)
 
     # -------------------------------------------------------------------------
     # 1. Structural & Metadata Audit
@@ -55,7 +142,7 @@ def inspect_forecast_rollout(nc_file: str):
     print("\n[1/3] STRUCTURAL & METADATA AUDIT")
     print("-" * 110)
 
-    dims = dict(ds.dims)
+    dims = dict(ds.sizes)
     print(f"  ├─ Dimensions      : {dims}")
 
     lead_times = ds["lead_time"].values if "lead_time" in ds else np.array([])
@@ -69,8 +156,12 @@ def inspect_forecast_rollout(nc_file: str):
     print(f"  ├─ Vertical Grid   : {num_levels} terrain-following height levels")
 
     # Verify Terrain Metadata Coordinates
-    has_h3d = "h_icosahedral" in ds or "h" in ds
-    has_hsurf = "h_terrain_icosahedral" in ds or "h_terrain" in ds or "elevation" in ds
+    has_h3d = "h_icosahedral" in ds_meta or "h" in ds_meta
+    has_hsurf = (
+        "h_terrain_icosahedral" in ds_meta
+        or "h_terrain" in ds_meta
+        or "elevation" in ds_meta
+    )
 
     print(
         f"  ├─ 3D Terrain Height (h_3d) : {'PRESENT [OK]' if has_h3d else 'MISSING [WARNING]'}"
@@ -193,6 +284,7 @@ def inspect_forecast_rollout(nc_file: str):
         )
 
     ds.close()
+    ds_meta.close()
 
 
 def main():
@@ -202,8 +294,12 @@ def main():
     parser.add_argument(
         "-f",
         "--file",
-        default="aida_24h_terrain_forecast.nc",
-        help="Path to forecast rollout NetCDF file",
+        nargs="+",
+        default=["aida_24h_terrain_forecast.nc"],
+        help=(
+            "Forecast NetCDF file(s): one multi-lead file, or the per-lead "
+            "fcst.*.fLLL.nc files of one forecast (stacked by lead time)"
+        ),
     )
     args = parser.parse_args()
 

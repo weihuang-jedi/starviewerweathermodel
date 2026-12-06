@@ -4,73 +4,31 @@ utils/evaluate_aida_forecast.py
 -------------------------------
 Evaluates AIDA forecast NetCDF files against ground truth files.
 Computes RMSE, BIAS, Mean Truth, and Anomaly Correlation Coefficient (ACC)
+in physical units (T in K, P in hPa, rho in kg/m3; ln_* fields are exponentiated)
 across levels and physical state variables.
 """
 
 import argparse
 import os
+import sys
+from typing import Optional
 
 import numpy as np
 import pandas as pd
 import xarray as xr
 
+# Shared name-based unit conversion (utils/physical_units.py)
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from physical_units import to_physical_units
 
-def to_physical_units(var_name: str, val: np.ndarray) -> np.ndarray:
+
+def evaluate_forecast(
+    fcst_file: str, truth_file: str, csv_out: str, plot_out: Optional[str] = None
+):
+    """Compute per-level metrics and write them to ``csv_out``.
+
+    ``plot_out`` is accepted for backward compatibility but is unused.
     """
-    Safely converts both normalized GNN model log-states and natural log truth fields back to physical units:
-    - Temperature: Kelvin (K)
-    - Pressure: hectopascals (hPa)
-    - Density: kg/m3
-    """
-    val = np.nan_to_num(val, nan=0.0)
-    clean_var = var_name.replace("_icosahedral", "").lower()
-
-    # 1. Temperature (T or log_T / ln_t)
-    if "t" in clean_var:
-        mean_v = np.nanmean(val)
-        if (
-            -5.0 <= mean_v <= 5.0
-        ):  # Model normalized log-state space: (ln_T - 5.50) / 0.15
-            ln_t = val * 0.15 + 5.50
-            return np.clip(np.exp(ln_t), 150.0, 350.0)
-        elif 5.0 < mean_v < 7.0:  # Natural log space: ln(T)
-            return np.clip(np.exp(val), 150.0, 350.0)
-        else:  # Raw physical space: T (K)
-            return np.clip(val, 150.0, 350.0)
-
-    # 2. Pressure (P or log_P / ln_p)
-    elif "p" in clean_var:
-        mean_v = np.nanmean(val)
-        if (
-            -5.0 <= mean_v <= 5.0
-        ):  # Model normalized log-state space: (ln_P - 10.50) / 1.20
-            ln_p = val * 1.20 + 10.50
-            p_pa = np.exp(ln_p)
-            return np.clip(p_pa / 100.0, 0.01, 1100.0)  # Convert Pa to hPa
-        elif 4.0 < mean_v < 13.0:  # Natural log space: ln(P_Pa)
-            return np.clip(np.exp(val) / 100.0, 0.01, 1100.0)
-        elif mean_v > 10000.0:  # Raw Pa
-            return np.clip(val / 100.0, 0.01, 1100.0)
-        else:  # Raw hPa
-            return np.clip(val, 0.01, 1100.0)
-
-    # 3. Density (rho or log_rho / ln_rho)
-    elif "rho" in clean_var:
-        mean_v = np.nanmean(val)
-        if (
-            -5.0 <= mean_v <= 5.0
-        ):  # Model normalized log-state space: (ln_rho + 0.20) / 0.80
-            ln_rho = val * 0.80 - 0.20
-            return np.clip(np.exp(ln_rho), 1e-5, 3.0)
-        elif mean_v < 3.0:  # Natural log space
-            return np.clip(np.exp(val), 1e-5, 3.0)
-        else:  # Raw physical space
-            return np.clip(val, 1e-5, 3.0)
-
-    return val
-
-
-def evaluate_forecast(fcst_file: str, truth_file: str, csv_out: str, plot_out: str):
     if not os.path.exists(fcst_file):
         raise FileNotFoundError(f"[ERROR] Forecast file not found: '{fcst_file}'")
     if not os.path.exists(truth_file):
@@ -104,15 +62,17 @@ def evaluate_forecast(fcst_file: str, truth_file: str, csv_out: str, plot_out: s
 
         arr_fcst = ds_fcst[key_fcst].values
         arr_truth = ds_truth[key_truth].values
+        units_fcst = ds_fcst[key_fcst].attrs.get("units")
+        units_truth = ds_truth[key_truth].attrs.get("units")
 
         if arr_fcst.ndim == 3:
             arr_fcst = arr_fcst[0]
         if arr_truth.ndim == 3:
             arr_truth = arr_truth[0]
 
-        # Convert both forecast and truth safely into physical space
-        arr_fcst = to_physical_units(key_fcst, arr_fcst)
-        arr_truth = to_physical_units(key_truth, arr_truth)
+        # Convert both forecast and truth into physical space by variable name
+        arr_fcst = to_physical_units(key_fcst, arr_fcst, units_fcst)
+        arr_truth = to_physical_units(key_truth, arr_truth, units_truth)
 
         for l_idx in range(num_levels):
             f_layer = arr_fcst[l_idx].astype(np.float64)
@@ -194,7 +154,10 @@ def main():
     parser.add_argument("-t", "--truth", required=True, help="Ground Truth NetCDF file")
     parser.add_argument("-c", "--csv", default="metrics.csv", help="Output CSV file")
     parser.add_argument(
-        "-p", "--plot", default="metrics_profile.png", help="Output profile plot file"
+        "-p",
+        "--plot",
+        default=None,
+        help="Unused (accepted for backward compatibility only); no plot is written.",
     )
 
     args = parser.parse_args()

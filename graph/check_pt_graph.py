@@ -14,7 +14,7 @@ def inspect_graph_pt(pt_path: str):
 
     print(f"Loading PyTorch Tensor file: {pt_path}")
     try:
-        tensor = torch.load(pt_path, map_location="cpu")
+        tensor = torch.load(pt_path, map_location="cpu", weights_only=True)
     except Exception as e:
         print(
             f"CRITICAL ERROR: Failed to read PyTorch file. Is it corrupted? Error: {e}"
@@ -86,7 +86,13 @@ if __name__ == "__main__":
         description="Diagnostic inspector for PyTorch GNN geometry (.pt) files."
     )
     parser.add_argument(
-        "-f", "--file", required=True, help="Path to your .pt tensor edge file"
+        "-f",
+        "--file",
+        "-e",
+        "--edge_index",
+        dest="file",
+        required=True,
+        help="Path to your .pt tensor edge file",
     )
     args = parser.parse_args()
     inspect_graph_pt(args.file)

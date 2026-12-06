@@ -1,0 +1,5 @@
+svg.local.env
+__pycache__/
+*.pyc
+daily_slurm_scripts/
+tmp_job_dispatch_*/

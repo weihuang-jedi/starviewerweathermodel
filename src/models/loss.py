@@ -4,7 +4,7 @@ models/loss.py
 --------------
 AIDA Multi-Objective Loss Function Engine for Icosahedral Atmospheric Grids.
 Enforces physical consistency using:
-  1. Primary State MSE / Normalized Dynamic Field Loss
+  1. Primary State MSE on the raw log-state (no normalization)
   2. Specific Kinetic Energy Loss (L_ke)
   3. Wind Vector Cosine Direction Alignment Loss (L_dir)
   4. 3D Horizontal Navier-Stokes Momentum Residual Loss (L_momentum) via Sparse Graph Operators
@@ -13,12 +13,41 @@ Enforces physical consistency using:
   7. Pentagon Vertex Spatial Smoothness Loss (L_pentagon)
   8. M4 Sparse Mesh Spatial Gradient / Laplacian Regularization
   9. Conventional & Radiance Forward Operator Observation Penalties
+The physics terms use the state directly as ln T [K] / ln P [Pa] (no mu/std
+de-normalization) and layer thicknesses dz from h_3d ([L, N], [B, L, N] or
+[B, 1, L, N]); pentagons are nodes 0-11 (models.graph).
 """
 
 import numpy as np
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+
+from models.graph import pentagon_indices, pentagon_mask
+
+
+def _layer_thickness(h_3d: torch.Tensor):
+    """Return layer thicknesses dz [B, L, N] (m) from geometric heights, or None.
+
+    Accepts h_3d as [L, N], [B, L, N] or [B, 1, L, N]; any other shape raises
+    ValueError. dz = |diff(h)| along levels, clamped to >= 10 m, with the last
+    layer repeated so dz has L levels.
+    """
+    if h_3d is None:
+        return None
+    if h_3d.dim() == 2:
+        h = h_3d.unsqueeze(0)
+    elif h_3d.dim() == 3:
+        h = h_3d
+    elif h_3d.dim() == 4 and h_3d.shape[1] == 1:
+        h = h_3d.squeeze(1)
+    else:
+        raise ValueError(
+            f"h_3d must be [L, N], [B, L, N] or [B, 1, L, N]; got {tuple(h_3d.shape)}"
+        )
+    dz = torch.abs(torch.diff(h, dim=1))
+    dz = torch.clamp(dz, min=10.0)
+    return torch.cat([dz, dz[:, -1:, :]], dim=1)
 
 
 def build_icosahedral_differential_operators(
@@ -44,9 +73,10 @@ def build_icosahedral_differential_operators(
 
     dist_sq = dx**2 + dy**2 + 1e-6
 
-    # Dual cell area correction: pentagonal nodes (degree 5) have 5/6 the surface area of hexagons
-    deg = np.bincount(dst_nodes, minlength=N)
-    area_factor = np.where(deg == 5, 5.0 / 6.0, 1.00)
+    # Dual cell area correction: the 12 pentagonal nodes (indices 0-11 by mesh
+    # construction) have 5/6 the surface area of hexagons
+    area_factor = np.ones(N, dtype=np.float64)
+    area_factor[pentagon_indices(N).numpy()] = 5.0 / 6.0
 
     weights_x = (dx / dist_sq) * area_factor[dst_nodes]
     weights_y = (dy / dist_sq) * area_factor[dst_nodes]
@@ -115,7 +145,10 @@ class AIDASurrogateLoss(nn.Module):
         self.v_idx = v_idx
         self.p_idx = p_idx
 
-        # Baseline physical normalization constants
+        # Baseline physical normalization constants. NOTE: these are NOT applied
+        # in the physics losses: the model state is already in natural-log
+        # physical units (ln T [K], ln P [Pa], ln rho [kg/m3]). They are kept
+        # only for checkpoint/state_dict compatibility.
         self.register_buffer("mu_ln_t", torch.tensor(5.50))
         self.register_buffer("std_ln_t", torch.tensor(0.15))
         self.register_buffer("mu_ln_p", torch.tensor(10.50))
@@ -133,19 +166,24 @@ class AIDASurrogateLoss(nn.Module):
         graph_mesh_ops: M4MeshOperators,
     ) -> torch.Tensor:
         """
-        Computes localized spatial variance loss strictly at the 12 pentagonal grid vertices:
-          L_pentagon = Mean[ ((P_pentagon - P_ring_mean)^2 + (T_pentagon - T_ring_mean)^2) ]
+        Computes a localized smoothness loss strictly at the 12 pentagonal grid
+        vertices (nodes 0-11): the mean squared horizontal gradient magnitude
+        (Gx, Gy operators) of ln T and ln P over the pentagon nodes,
+          L_pentagon = Mean_pent[ |grad P|^2 ] + Mean_pent[ |grad T|^2 ]
+        ``edge_index`` is unused (kept for call compatibility).
         """
         B, C, L, N = pred.shape
 
-        # Detect the 12 pentagonal valency-5 vertices once and cache
-        if self.pentagon_mask_cache is None or self.pentagon_mask_cache.shape[-1] != N:
-            deg = torch.zeros(N, dtype=torch.float32, device=pred.device)
-            deg.index_add_(
-                0, edge_index[0], torch.ones(edge_index.shape[1], device=pred.device)
+        # The 12 pentagon vertices are nodes 0-11 by mesh construction; cache the mask
+        if (
+            self.pentagon_mask_cache is None
+            or self.pentagon_mask_cache.shape[-1] != N
+            or self.pentagon_mask_cache.device != pred.device
+        ):
+            # Binary mask: 1.0 on the pentagon nodes, 0.0 elsewhere
+            self.pentagon_mask_cache = (
+                pentagon_mask(N, pred.device).float().view(1, 1, N)
             )
-            # Binary mask: 1.0 for degree == 5 nodes, 0.0 elsewhere
-            self.pentagon_mask_cache = (deg == 5.0).float().view(1, 1, N)
 
         mask = self.pentagon_mask_cache  # [1, 1, N]
 
@@ -208,7 +246,7 @@ class AIDASurrogateLoss(nn.Module):
         ln_T = pred[:, 0, :, :]
         ln_P = pred[:, self.p_idx, :, :]
 
-        t_abs = torch.exp(ln_T * self.std_ln_t + self.mu_ln_t)
+        t_abs = torch.exp(ln_T)  # state is ln(T [K]); no de-normalization
 
         Omega = 7.292115e-5
         f_coriolis = (
@@ -253,11 +291,8 @@ class AIDASurrogateLoss(nn.Module):
             .permute(1, 2, 0)
         )
 
-        if h_3d is not None and h_3d.dim() == 4:
-            dz = torch.abs(torch.diff(h_3d.squeeze(1), dim=1))
-            dz = torch.clamp(dz, min=10.0)
-            dz = torch.cat([dz, dz[:, -1:, :]], dim=1)
-
+        dz = _layer_thickness(h_3d)
+        if dz is not None:
             du_dz = torch.diff(u, dim=1)
             du_dz = torch.cat([du_dz, du_dz[:, -1:, :]], dim=1) / dz
 
@@ -301,16 +336,13 @@ class AIDASurrogateLoss(nn.Module):
         ln_T = pred[:, 0, :, :]
         ln_P = pred[:, self.p_idx, :, :]
 
-        t_abs = torch.exp(ln_T * self.std_ln_t + self.mu_ln_t)
+        t_abs = torch.exp(ln_T)  # state is ln(T [K]); no de-normalization
 
-        if h_3d is not None and h_3d.dim() == 4:
-            dz = torch.abs(torch.diff(h_3d.squeeze(1), dim=1))
-            dz = torch.clamp(dz, min=10.0)
-            dz = torch.cat([dz, dz[:, -1:, :]], dim=1)
-        else:
+        dz = _layer_thickness(h_3d)
+        if dz is None:
             dz = 250.0
 
-        dln_P_dz = torch.diff(ln_P * self.std_ln_p + self.mu_ln_p, dim=1)
+        dln_P_dz = torch.diff(ln_P, dim=1)  # state is ln(P [Pa])
         dln_P_dz = torch.cat([dln_P_dz, dln_P_dz[:, -1:, :]], dim=1) / dz
 
         pgf_w = -R_d * t_abs * dln_P_dz
@@ -357,11 +389,8 @@ class AIDASurrogateLoss(nn.Module):
         w = pred[:, 3, :, :]
         ln_rho = pred[:, 5, :, :]
 
-        if h_3d is not None and h_3d.dim() == 4:
-            dz = torch.abs(torch.diff(h_3d.squeeze(1), dim=1))
-            dz = torch.clamp(dz, min=10.0)
-            dz = torch.cat([dz, dz[:, -1:, :]], dim=1)
-        else:
+        dz = _layer_thickness(h_3d)
+        if dz is None:
             dz = 250.0
 
         u_flat = u.permute(2, 0, 1).reshape(N, B * L)

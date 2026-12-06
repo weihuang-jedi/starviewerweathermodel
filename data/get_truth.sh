@@ -1,4 +1,6 @@
 #!/bin/bash
+# NOTE: submit this job (sbatch) from inside the repository, e.g. from <repo>/data;
+# the repository root is located by searching upward from the submit directory.
 #SBATCH --job-name=get_data
 #SBATCH --partition=u1-service
 #SBATCH --nodes=1
@@ -10,21 +12,42 @@
 
 set -x
 
-#cd /scratch4/NAGAPE/epic/Wei.Huang/src/starviewerweathermodel/data
-cd /scratch5/purged/Wei.Huang/src/starviewerweathermodel/data || exit 1
+# Locate the repository root (the directory containing svg.env) by searching
+# upward from the Slurm submit directory (set even with --export=NONE), or from
+# this script's directory when run directly. The repository found this way wins
+# over an inherited SVGHOME; an exported SVGHOME is only a fallback.
+svg_find_root() {
+  local d="$1"
+  while [ -n "${d}" ] && [ "${d}" != "/" ] && [ "${d}" != "." ]; do
+    if [ -f "${d}/svg.env" ]; then
+      echo "${d}"
+      return 0
+    fi
+    d="$(dirname "${d}")"
+  done
+  return 1
+}
+svg_start_dir="${SLURM_SUBMIT_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)}"
+if svg_found="$(svg_find_root "${svg_start_dir}")"; then
+  if [ -n "${SVGHOME:-}" ] && [ "$(cd "${SVGHOME}" 2>/dev/null && pwd)" != "${svg_found}" ]; then
+    echo "[WARNING] Inherited SVGHOME=${SVGHOME} differs from the repository containing ${svg_start_dir}; using ${svg_found}." >&2
+  fi
+  SVGHOME="${svg_found}"
+elif [ -z "${SVGHOME:-}" ] || [ ! -f "${SVGHOME}/svg.env" ]; then
+  echo "[ERROR] Cannot locate svg.env from ${svg_start_dir}; submit this job from inside the repository." >&2
+  exit 1
+fi
+export SVGHOME
+echo "[INFO] SVGHOME=${SVGHOME}"
+# shellcheck source=/dev/null
+source "${SVGHOME}/svg.env"
+cd "${SVGHOME}/data" || exit 1
 
 totalyears=1
 startyear=2026
 #export res=1p00
 export res=0p25
 export fcst=f000
-
-# Activate your custom conda environment
-EAGLEhome=/scratch5/purged/Wei.Huang/src/EAGLE
-# shellcheck source=/dev/null
-source "${EAGLEhome}/conda/etc/profile.d/conda.sh"
-eval "$(mamba shell hook --shell bash)"
-mamba activate anemoi
 
 # Define the processing logic as a standard Bash function
 # shellcheck disable=SC2329  # invoked indirectly via xargs below
@@ -43,7 +66,6 @@ process_hour() {
    local ncflnm=terrain-regular-grid/gfs.${YYYY}${MM}${DD}.t${HH}z.${res}.${fcst}.nc
   #local mlgridflnm=icosahedral-grid/icosahedral_logstate_m6.${YYYY}${MM}${DD}.t${HH}z.${res}.${fcst}.nc
    local mlgridflnm=icosahedral-truth/icosahedral_logstate_m6.${YYYY}${MM}${DD}.t${HH}z.${res}.${fcst}.nc
-   local datadir=/scratch4/NAGAPE/epic/Wei.Huang/src/starviewergraphcast/data
 
    if [ ! -f "${mlgridflnm}" ]; then
       if [ ! -f "${ncflnm}" ]; then
@@ -53,7 +75,7 @@ process_hour() {
 
 	 python interpolate_to_terrain_heights.py \
             --input "${tflnm}" \
-            --etopo "${datadir}"/etopo/ETOPO_2022_v1_60s_N90W180_geoid.nc \
+            --etopo "${ETOPO_FILE}" \
             --output "${ncflnm}"
 
 	 if [ ! -f "${ncflnm}" ]; then

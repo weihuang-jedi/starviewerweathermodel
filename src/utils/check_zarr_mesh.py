@@ -24,7 +24,7 @@ print(ds_mesh)
 # 3. Inspect Edge Index Tensor (PyTorch)
 edge_pt_path = "../graph/graph-grid/edge_index_m4.pt"
 print(f"\n=== Inspecting Graph Edges: {edge_pt_path} ===")
-edge_index = torch.load(edge_pt_path)
+edge_index = torch.load(edge_pt_path, weights_only=True)
 print(
     f"Edge Index Shape: {edge_index.shape}, Min Node: {edge_index.min()}, Max Node: {edge_index.max()}"
 )
