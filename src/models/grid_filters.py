@@ -1,13 +1,24 @@
-# models/grid_filters.py
+"""
+models/grid_filters.py
+----------------------
+Pentagon anti-aliasing filter applied to the GNN output. Its buffers
+(affected_mask, adj_matrix) are derived from the graph, are not saved in
+checkpoints (persistent=False); IcosahedralGNNSurrogate builds the filter
+lazily on its first forward pass.
+"""
+
 import torch
 import torch.nn as nn
+
+from models.graph import pentagon_mask
 
 
 class IcosahedralPentagonFilter(nn.Module):
     """
     Localized anti-aliasing filter for icosahedral dual grids.
-    Identifies 12 pentagon nodes (degree 5) and applies localized
-    smoothing to them and their 1-ring neighbors while leaving
+    Uses the 12 pentagon nodes (indices 0-11 by mesh construction, see
+    models.graph.pentagon_mask) and applies localized smoothing to them and
+    their graph neighbors (edges in either direction) while leaving the other
     hexagonal nodes untouched.
     """
 
@@ -16,32 +27,25 @@ class IcosahedralPentagonFilter(nn.Module):
         self.num_nodes = num_nodes
         self.alpha = alpha
 
-        # 1. Compute node degrees (incoming edges)
+        # 1. The 12 pentagon nodes (topology-based, not degree-based)
         src, dst = edge_index
-        degrees = torch.zeros(num_nodes, dtype=torch.long, device=edge_index.device)
-        degrees.scatter_add_(0, dst, torch.ones_like(dst, dtype=torch.long))
+        pent_mask = pentagon_mask(num_nodes, edge_index.device)
+        pent_idx = torch.where(pent_mask)[0]
 
-        # 2. Identify the 12 pentagon nodes (degree == 5)
-        pentagon_mask = degrees == 5
-        pentagon_indices = torch.where(pentagon_mask)[0]
-
-        # 3. Find 1-ring neighbors of pentagon nodes
+        # 2. Neighbors of pentagon nodes, from both edge directions
         neighbor_mask = torch.zeros(
             num_nodes, dtype=torch.bool, device=edge_index.device
         )
-        for p in pentagon_indices:
-            neighbors_out = dst[src == p]
-            neighbors_in = src[dst == p]
-            neighbor_mask[neighbors_out] = True
-            neighbor_mask[neighbors_in] = True
+        neighbor_mask[dst[torch.isin(src, pent_idx)]] = True
+        neighbor_mask[src[torch.isin(dst, pent_idx)]] = True
 
-        # Full affected region (pentagons + 1-ring neighbors)
-        affected_mask = pentagon_mask | neighbor_mask
-        self.register_buffer("affected_mask", affected_mask)
+        # Full affected region (pentagons + neighbors)
+        affected_mask = pent_mask | neighbor_mask
+        self.register_buffer("affected_mask", affected_mask, persistent=False)
 
-        # 4. Precompute sparse normalized adjacency matrix
+        # 3. Precompute sparse normalized adjacency matrix
         adj = self._build_normalized_adj(edge_index, num_nodes)
-        self.register_buffer("adj_matrix", adj)
+        self.register_buffer("adj_matrix", adj, persistent=False)
 
     def _build_normalized_adj(
         self, edge_index: torch.Tensor, num_nodes: int

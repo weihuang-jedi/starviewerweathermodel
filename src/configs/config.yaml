@@ -1,12 +1,18 @@
 # ==============================================================================
 # AIDA GNN Surrogate Model & Data Assimilation Configuration
 # Configured for Terrain-Following 4D Trajectory Training
+# model.num_levels is authoritative for the number of vertical levels
+# (mesh.num_levels is accepted as a legacy alias; both set and different = error).
 # ==============================================================================
 
 paths:
-  zarr_path: "/scratch5/purged/Wei.Huang/src/starviewerweathermodel/data/icosahedral_logstate.zarr"
-  obs_dir: "/scratch4/NAGAPE/epic/Wei.Huang/src/starviewerweathermodel/data/all_NNJA_data_2024"
-  edges_path: "/scratch5/purged/Wei.Huang/src/starviewerweathermodel/graph/graph-grid/icosahedral_edge_index_m6.pt"
+  # ${VAR} references are expanded from the environment (set them in svg.env /
+  # svg.local.env); training fails fast if a referenced variable is unset.
+  # Relative paths are resolved against src/ (the parent of configs/).
+  # Each entry can be overridden on the command line, e.g. --zarr_path.
+  zarr_path: "${AIDA_DATA_DIR}/icosahedral_logstate.zarr"
+  obs_dir: "${AIDA_OBS_DIR}"
+  edges_path: "../graph/graph-grid/icosahedral_edge_index_m6.pt"
   checkpoint_path: "checkpoints/aida_gnn.pt"
 
 mesh:
@@ -19,9 +25,18 @@ model:
   num_layers: 8
   num_levels: 32
   # Terrain-Following 4D Trajectory Architecture Parameters
-  in_vars: 14          # Dynamic input channels (7 vars x 2 timesteps: X_-6h, X_0)
-  out_vars: 7          # Output channels predicted (ln_t, u, v, w, q, ln_rho, ln_p for X_+6h)
-  num_static_feats: 4  # Static node features account for [elevation, land_sea_mask, cos_sza]
+  in_vars: 14          # Dynamic input channels (7 vars x 2 timesteps: X(t-6h), X(t))
+  out_vars: 7          # Output channels predicted (ln_t, u, v, w, q, ln_rho, ln_p at X(t+6h))
+  num_static_feats: 4  # 4 static features: [elevation, land_sea_mask, ln_z0, coriolis_f]
+                       # (the dataset also emits cos_sza as a 5th channel; the model keeps
+                       # only the first num_static_feats channels)
+
+dataset:
+  # Training samples are 6 h forecast pairs [X(t-6h), X(t)] -> X(t+6h), exactly
+  # as in the forecast rollout; windows that cross a gap in the Zarr time axis
+  # are skipped. rollout_steps: 2 adds a t+12h push-forward loss (the model is
+  # fed [X(t), X_pred(t+6h)]), at roughly 2x the activation memory.
+  rollout_steps: 1
 
 training:
   epochs: 30
@@ -36,7 +51,11 @@ training:
   # resume_checkpoint: "checkpoints/aida_gnn.pt"
   # resume_checkpoint: saved_checkpoints/aida_gnn_epoch_015.pt
   # resume_checkpoint: saved_checkpoints/aida_gnn_2026Aug31_epoch_020.pt
-  resume_checkpoint: checkpoints/aida_gnn_epoch_025.pt
+  # Checkpoints trained before the Phase 3 numerics fixes (no format_version)
+  # cannot be resumed; start fresh. Without resume_checkpoint, training resumes
+  # from paths.checkpoint_path if that file exists, so move an old
+  # checkpoints/aida_gnn.pt away before the first retraining run.
+  # resume_checkpoint: checkpoints/aida_gnn_epoch_025.pt
 
 loss_weights:
   # Base Reconstruction & Physical Regularization

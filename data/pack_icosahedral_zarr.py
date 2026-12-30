@@ -19,6 +19,35 @@ from numcodecs import Blosc
 warnings.filterwarnings("ignore")
 
 
+def _check_safe_to_delete(path: str) -> None:
+    """Raise unless ``path`` is a directory that is safe to ``rmtree``.
+
+    Applies even with --overwrite: refuses a regular file, the filesystem root,
+    the home directory, the current directory and the repository root, or any
+    directory that contains one of them.
+    """
+    path = os.path.normpath(path)
+    if not os.path.isdir(path) or os.path.islink(path):
+        raise FileExistsError(
+            f"[ERROR] Output path '{path}' exists but is not a real directory (it is a file or symlink; Zarr "
+            "stores are directories); remove it manually or choose another -o."
+        )
+    target = os.path.realpath(path)
+    repo_root = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+    protected = {
+        "filesystem root": os.path.realpath(os.sep),
+        "home directory": os.path.realpath(os.path.expanduser("~")),
+        "current directory": os.path.realpath(os.getcwd()),
+        "repository root": repo_root,
+    }
+    for label, prot in protected.items():
+        if prot == target or prot.startswith(target.rstrip(os.sep) + os.sep):
+            raise PermissionError(
+                f"[ERROR] Refusing to delete '{path}': it is (or contains) the "
+                f"{label} '{prot}'."
+            )
+
+
 class MemorySafeIcosahedralPacker:
     """
     Sequentially streams multi-file icosahedral NetCDF datasets into Zarr to prevent RAM exhaustion.
@@ -31,7 +60,9 @@ class MemorySafeIcosahedralPacker:
         self.output_zarr_path = output_zarr_path
         self.time_chunk_size = time_chunk_size
 
-    def execute_conversion(self, compression_level: int = 3) -> None:
+    def execute_conversion(
+        self, compression_level: int = 3, overwrite: bool = False
+    ) -> None:
         matched_files = sorted(glob.glob(self.file_pattern))
         if not matched_files:
             raise FileNotFoundError(
@@ -43,8 +74,21 @@ class MemorySafeIcosahedralPacker:
             f"[STAGE 2] Target Zarr Store: '{self.output_zarr_path}' (Time Chunk Size = {self.time_chunk_size})"
         )
 
-        # Clean destination directory if present
+        # Clean destination directory if present. Only delete paths that are
+        # clearly Zarr stores (``*.zarr``) unless --overwrite was given, so a
+        # mistyped -o can never wipe an unrelated directory.
+        # Strip trailing separators first: on POSIX, islink("link.zarr/") is
+        # False and rmtree("link.zarr/") follows the link, deleting its target.
+        self.output_zarr_path = os.path.normpath(self.output_zarr_path)
         if os.path.exists(self.output_zarr_path):
+            _check_safe_to_delete(self.output_zarr_path)
+            is_zarr_path = self.output_zarr_path.endswith(".zarr")
+            if not (is_zarr_path or overwrite):
+                raise FileExistsError(
+                    f"[ERROR] Output path '{self.output_zarr_path}' exists and does "
+                    "not end with '.zarr'; refusing to delete it. Pass --overwrite "
+                    "to replace it anyway."
+                )
             print(
                 f" -> Removing existing Zarr store at '{self.output_zarr_path}' for clean initialization..."
             )
@@ -72,6 +116,7 @@ class MemorySafeIcosahedralPacker:
                 file_batch,
                 concat_dim="time",
                 combine="nested",
+                join="outer",
                 data_vars="minimal",
                 coords="minimal",
                 compat="override",
@@ -140,14 +185,24 @@ def main():
         "--chunk_size",
         type=int,
         default=4,
-        help="Batch chunk size for incremental writing (default: 4)",
+        help=(
+            "Number of NetCDF files (time steps) read and written per batch; "
+            "also the Zarr time-chunk length (default: 4)"
+        ),
     )
     parser.add_argument(
         "-l",
+        "--compression_level",
         "--level",
+        dest="compression_level",
         type=int,
         default=3,
-        help="Zstd effort configuration [1-9] (default: 3)",
+        help="Zstd compression level [1-9] (default: 3)",
+    )
+    parser.add_argument(
+        "--overwrite",
+        action="store_true",
+        help="Allow deleting an existing output path that does not end with '.zarr'",
     )
 
     args = parser.parse_args()
@@ -157,7 +212,9 @@ def main():
         output_zarr_path=args.output,
         time_chunk_size=args.chunk_size,
     )
-    packer.execute_conversion(compression_level=args.level)
+    packer.execute_conversion(
+        compression_level=args.compression_level, overwrite=args.overwrite
+    )
 
 
 if __name__ == "__main__":

@@ -22,7 +22,9 @@ def verify_boundary_edges(
 
     # 1. Load graph edges and coordinate positions
     print(f"[LOADING] Graph topology: {edge_index_path}")
-    edge_index = torch.load(edge_index_path, map_location="cpu").numpy()
+    edge_index = torch.load(
+        edge_index_path, map_location="cpu", weights_only=True
+    ).numpy()
 
     print(f"[LOADING] Mesh geometry: {mesh_nc_path}")
     ds_mesh = xr.open_dataset(mesh_nc_path)
@@ -124,12 +126,16 @@ def main():
     parser.add_argument(
         "-e",
         "--edge_file",
-        default="graph-grid/edge_index_m6.pt",
-        help="Path to edge_index_m*.pt",
+        "--edge_index",
+        dest="edge_file",
+        default="graph-grid/icosahedral_edge_index_m6.pt",
+        help="Path to icosahedral_edge_index_m*.pt (written by build_icosahedral_mesh.py)",
     )
     parser.add_argument(
         "-m",
         "--mesh_file",
+        "--mesh",
+        dest="mesh_file",
         default="graph-grid/global_icosahedral_mesh_m6.nc",
         help="Path to global_icosahedral_mesh_m*.nc",
     )

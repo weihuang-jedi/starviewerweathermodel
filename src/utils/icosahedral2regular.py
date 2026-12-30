@@ -1,79 +1,81 @@
 #!/usr/bin/env python3
+"""
+utils/icosahedral2regular.py
+----------------------------
+Regrid an icosahedral (node-based) AIDA NetCDF file to a regular lat-lon grid in
+physical units (T in K, P in Pa, rho in kg m-3; ln_* fields are exponentiated).
+
+Forecast files from run_aida_forecast.py follow the cfgrib/CF convention
+time = X0 (forecast reference time), step = lead, valid_time = X0 + lead; these
+scalars and forecast_reference_time / lead_time are carried to the output.
+"""
+
 import argparse
 import os
+import sys
 
 import numpy as np
 import xarray as xr
 from scipy.interpolate import LinearNDInterpolator, NearestNDInterpolator
 
+# Shared name-based unit conversion (utils/physical_units.py)
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from physical_units import base_variable_name, to_physical_units
+
 # Physical Gas Constant
 R_D = 287.058
 
 
+# Output name and CF attributes for the thermodynamic state variables.
+PHYSICAL_VARIABLES = {
+    "t": {
+        "long_name": "Absolute Temperature",
+        "units": "K",
+        "standard_name": "air_temperature",
+    },
+    "p": {
+        "long_name": "Air Pressure",
+        "units": "Pa",
+        "standard_name": "air_pressure",
+    },
+    "rho": {
+        "long_name": "Air Density",
+        "units": "kg m**-3",
+        "standard_name": "air_density",
+    },
+}
+
+# Scalar time metadata (run_aida_forecast.py / cfgrib), carried through when
+# stored as data variables rather than coordinates.
+SCALAR_METADATA_VARS = (
+    "time",
+    "step",
+    "valid_time",
+    "forecast_reference_time",
+    "lead_time",
+)
+
+
 def transform_log_variable(var_name: str, da: xr.DataArray):
     """
-    Transforms log state variables (ln_t, ln_p, ln_rho) back to physical space (T, P, Rho),
-    updating standard names, long names, and units accordingly.
+    Converts state variables to physical space based on the variable NAME:
+    ln_t / ln_p / ln_rho are exponentiated to T (K), P (Pa) and rho (kg m-3);
+    raw t / p / rho are passed through (pressure in hPa is converted to Pa).
+    Returns (output name, data, attributes).
     """
-    val = da.values.copy()
+    clean_name = (
+        var_name[: -len("_icosahedral")]
+        if var_name.endswith("_icosahedral")
+        else var_name
+    )
+    base = base_variable_name(var_name)
+    if base not in PHYSICAL_VARIABLES:
+        return clean_name, da.values.copy(), da.attrs
 
-    if var_name in ["ln_t_icosahedral", "ln_t", "t_icosahedral"]:
-        # Check if log-temperature was already exponentiated or stored as ln_T
-        if np.nanmean(val) > 100.0:
-            phys_data = val  # Already physical Kelvin
-        else:
-            # If normalized values, restore typical mean around ~5.5 (245 K)
-            if np.nanmean(val) < 2.0:
-                val = val * 0.2 + 5.5
-            phys_data = np.exp(val)
-
-        phys_data = np.clip(phys_data, 150.0, 350.0)  # Valid tropospheric bounds
-        attrs = {
-            "long_name": "Absolute Temperature",
-            "units": "K",
-            "standard_name": "air_temperature",
-        }
-        return "t", phys_data, attrs
-
-    elif var_name in ["ln_p_icosahedral", "ln_p", "p_icosahedral"]:
-        if np.nanmean(val) > 100.0:
-            phys_data = val  # Already physical Pa
-        else:
-            if np.nanmean(val) < 5.0:
-                val = val * 0.3 + 11.5
-            phys_data = np.exp(val)
-
-        phys_data = np.clip(phys_data, 1.0, 110000.0)
-        attrs = {
-            "long_name": "Air Pressure",
-            "units": "Pa",
-            "standard_name": "air_pressure",
-        }
-        return "p", phys_data, attrs
-
-    elif var_name in ["ln_rho_icosahedral", "ln_rho", "rho_icosahedral"]:
-        if np.nanmean(val) > 0.0 and np.nanmean(val) < 5.0:
-            phys_data = val
-        else:
-            if np.nanmean(val) < -5.0 or np.nanmean(val) < 0.0:
-                val = val * 0.5 - 1.2
-            phys_data = np.exp(val)
-
-        phys_data = np.clip(phys_data, 1e-6, 3.0)
-        attrs = {
-            "long_name": "Air Density",
-            "units": "kg m**-3",
-            "standard_name": "air_density",
-        }
-        return "rho", phys_data, attrs
-
-    else:
-        clean_name = (
-            var_name.replace("_icosahedral", "")
-            if var_name.endswith("_icosahedral")
-            else var_name
-        )
-        return clean_name, val, da.attrs
+    phys_data = to_physical_units(
+        var_name, da.values, da.attrs.get("units"), pressure_unit="Pa"
+    )
+    return base, phys_data, dict(PHYSICAL_VARIABLES[base])
 
 
 def regrid_dataset(
@@ -83,7 +85,7 @@ def regrid_dataset(
         raise FileNotFoundError(f"Input file not found: {input_file}")
 
     print(f"[AIDA REGRID] Opening dataset: {input_file}")
-    ds = xr.open_dataset(input_file)
+    ds = xr.open_dataset(input_file, decode_timedelta=False)
 
     num_nodes = ds.sizes.get("node")
 
@@ -151,6 +153,7 @@ def regrid_dataset(
     )
 
     regrid_dict = {}
+    used_dims = set()
 
     for raw_var_name in node_vars:
         da = ds[raw_var_name]
@@ -162,11 +165,12 @@ def regrid_dataset(
             f"Processing: {raw_var_name} -> Converting to Physical Field: [{out_var_name}]"
         )
 
-        has_time = "time" in da.dims
-        has_height = "height" in da.dims
-
-        time_len = ds["time"].size if "time" in ds else 1
-        height_len = len(ds["height"]) if has_height else 1
+        # Interpolate every horizontal slice; all non-node dimensions (e.g.
+        # time, level or height) are kept with their source names.
+        lead_dims = tuple(d for d in da.dims if d != "node")
+        node_axis = da.dims.index("node")
+        arr = np.moveaxis(np.asarray(phys_array_data), node_axis, -1)
+        lead_shape = arr.shape[:-1]
 
         def interpolate_layer(layer_raw):
             layer_flat = (
@@ -189,34 +193,11 @@ def regrid_dataset(
 
             return grid_data.astype(np.float32)
 
-        if has_time and has_height:
-            time_stack = []
-            for t_idx in range(time_len):
-                height_stack = []
-                for h_idx in range(height_len):
-                    layer_data = (
-                        phys_array_data[t_idx, h_idx]
-                        if phys_array_data.ndim >= 3
-                        else phys_array_data[h_idx]
-                    )
-                    height_stack.append(interpolate_layer(layer_data))
-                time_stack.append(np.stack(height_stack, axis=0))
-
-            regrid_array = np.stack(time_stack, axis=0)
-            dims = ("time", "height", "lat", "lon")
-
-        elif has_height:
-            height_stack = []
-            for h_idx in range(height_len):
-                layer_data = phys_array_data[h_idx]
-                height_stack.append(interpolate_layer(layer_data))
-
-            regrid_array = np.stack(height_stack, axis=0)
-            dims = ("height", "lat", "lon")
-
-        else:
-            regrid_array = interpolate_layer(phys_array_data)
-            dims = ("lat", "lon")
+        layers = arr.reshape(-1, arr.shape[-1])
+        regrid_array = np.stack([interpolate_layer(layer) for layer in layers], axis=0)
+        regrid_array = regrid_array.reshape(lead_shape + lon_mesh.shape)
+        dims = lead_dims + ("lat", "lon")
+        used_dims.update(lead_dims)
 
         regrid_dict[out_var_name] = xr.DataArray(
             data=regrid_array, dims=dims, attrs=updated_attrs
@@ -239,15 +220,17 @@ def regrid_dataset(
         ),
     }
 
-    if "height" in ds.coords:
-        coords["height"] = ("height", ds["height"].values, ds["height"].attrs)
+    # Keep source coordinates that live on the retained dimensions (level/height,
+    # eta, target_level, time, ...) and scalar coordinates such as a scalar time.
+    for name, coord in ds.coords.items():
+        if name in ("lon", "lat") or "node" in coord.dims:
+            continue
+        if set(coord.dims) <= used_dims:
+            coords[name] = xr.Variable(coord.dims, coord.values, attrs=coord.attrs)
 
-    if "time" in ds.coords:
-        t_val = ds["time"].values
-        if t_val.ndim == 0:
-            coords["time"] = xr.Variable((), t_val, attrs=ds["time"].attrs)
-        else:
-            coords["time"] = ("time", t_val, ds["time"].attrs)
+    for name in SCALAR_METADATA_VARS:
+        if name in ds.data_vars and ds[name].ndim == 0:
+            regrid_dict[name] = ds[name].variable.copy()
 
     output_ds = xr.Dataset(data_vars=regrid_dict, coords=coords, attrs=ds.attrs)
     output_ds.attrs["aida_regrid_status"] = "REGULAR_LATLON_PHYSICAL_UNITS"

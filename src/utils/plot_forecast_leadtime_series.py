@@ -15,6 +15,7 @@ import argparse
 import glob
 import os
 import re
+import sys
 import warnings
 from datetime import datetime, timedelta
 
@@ -22,60 +23,66 @@ import matplotlib.pyplot as plt
 import numpy as np
 import xarray as xr
 
+# Shared name-based unit conversion (utils/physical_units.py)
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from physical_units import to_physical_units
+
 warnings.filterwarnings("ignore")
 
 R_D = 287.058
 
 
+T_NAMES = ["ln_t_icosahedral", "ln_t", "t_icosahedral", "t"]
+P_NAMES = ["ln_p_icosahedral", "ln_p", "p_icosahedral", "p"]
+RHO_NAMES = ["ln_rho_icosahedral", "ln_rho", "rho_icosahedral", "rho"]
+
+
 def extract_variable_field_3d(nc_file: str, var_name: str) -> np.ndarray:
-    """Extracts 3D physical field [Levels, Nodes] converted into physical units."""
+    """Extracts a 3D physical field [Levels, Nodes] via the shared name-based
+    conversion (utils/physical_units.py): T in K, P in hPa, Q in g/kg,
+    rho in kg/m3, winds unchanged. Forecast and truth go through the same path."""
     if not os.path.exists(nc_file):
         raise FileNotFoundError(f"[ERROR] Required NetCDF file not found: '{nc_file}'")
 
-    ds = xr.open_dataset(nc_file)
+    with xr.open_dataset(nc_file, decode_timedelta=False) as ds:
 
-    def get_var(candidates):
-        for c in candidates:
-            if c in ds:
-                val = ds[c].values
-                if val.ndim == 3:
-                    val = val[0]
-                return val
-        return None
+        def get_physical(candidates, required=True, **kwargs):
+            for c in candidates:
+                if c in ds:
+                    val = ds[c].values
+                    if val.ndim == 3:
+                        val = val[0]
+                    return to_physical_units(c, val, ds[c].attrs.get("units"), **kwargs)
+            if required:
+                raise KeyError(
+                    f"[ERROR] None of {candidates} found in '{nc_file}' for '{var_name}'."
+                )
+            return None
 
-    var_upper = var_name.upper()
+        var_upper = var_name.upper()
 
-    if var_upper == "T":
-        val = get_var(["ln_t_icosahedral", "ln_t", "t_icosahedral", "t"])
-        field = np.exp(val) if np.nanmean(val) < 10.0 else val
-    elif var_upper == "P":
-        val = get_var(["ln_p_icosahedral", "ln_p", "p_icosahedral", "p"])
-        field = np.exp(val) / 100.0 if np.nanmean(val) < 20.0 else val
-        if np.nanmean(field) > 2000.0:
-            field = field / 100.0
-    elif var_upper == "Q":
-        val = get_var(["q_icosahedral", "q"])
-        field = val * 1000.0 if np.nanmean(val) < 0.05 else val  # kg/kg to g/kg
-    elif var_upper == "U":
-        field = get_var(["u_icosahedral", "u"])
-    elif var_upper == "V":
-        field = get_var(["v_icosahedral", "v"])
-    elif var_upper == "W":
-        field = get_var(["w_icosahedral", "w"])
-    elif var_upper == "RHO":
-        val = get_var(["ln_rho_icosahedral", "ln_rho", "rho_icosahedral", "rho"])
-        if val is not None:
-            field = np.exp(val) if np.nanmean(val) < 2.0 else val
+        if var_upper == "T":
+            field = get_physical(T_NAMES)
+        elif var_upper == "P":
+            field = get_physical(P_NAMES)  # hPa
+        elif var_upper == "Q":
+            field = get_physical(["q_icosahedral", "q"], q_unit="g/kg")
+        elif var_upper == "U":
+            field = get_physical(["u_icosahedral", "u"])
+        elif var_upper == "V":
+            field = get_physical(["v_icosahedral", "v"])
+        elif var_upper == "W":
+            field = get_physical(["w_icosahedral", "w"])
+        elif var_upper == "RHO":
+            field = get_physical(RHO_NAMES, required=False)
+            if field is None:
+                # Ideal-gas density from T (K) and P (Pa)
+                t_k = get_physical(T_NAMES)
+                p_pa = get_physical(P_NAMES, pressure_unit="Pa")
+                field = p_pa / (R_D * t_k)
         else:
-            t_val = get_var(["ln_t_icosahedral", "ln_t", "t_icosahedral", "t"])
-            p_val = get_var(["ln_p_icosahedral", "ln_p", "p_icosahedral", "p"])
-            t_k = np.exp(t_val) if np.nanmean(t_val) < 10.0 else t_val
-            p_hpa = np.exp(p_val) / 100.0 if np.nanmean(p_val) < 20.0 else p_val
-            field = (p_hpa * 100.0) / (R_D * t_k)
-    else:
-        raise ValueError(f"[ERROR] Unsupported variable: '{var_name}'.")
+            raise ValueError(f"[ERROR] Unsupported variable: '{var_name}'.")
 
-    ds.close()
     return field
 
 
@@ -281,11 +288,52 @@ def generate_level_curves(
     print(f"  ├─ Saved Level Curves: '{curves_png}'")
 
 
+def _scalar_datetime(ds, name):
+    """Scalar datetime64 variable ``name`` as a datetime, or None (also for the
+    1970-01-01 epoch, the symptom of a lost timestamp)."""
+    if name not in ds or ds[name].size != 1:
+        return None
+    value = np.asarray(ds[name].values).reshape(-1)[0]
+    if not np.issubdtype(np.asarray(value).dtype, np.datetime64) or np.isnat(value):
+        return None
+    dt = np.datetime64(value, "s").astype(datetime)
+    return None if dt == datetime(1970, 1, 1) else dt
+
+
+def read_forecast_time_metadata(nc_file: str):
+    """Return (valid_time, lead_hours) from a forecast file's metadata.
+
+    run_aida_forecast.py follows the cfgrib/CF convention: ``time`` = X0
+    (reference time), ``step`` = lead, ``valid_time`` = X0 + lead, plus scalar
+    ``forecast_reference_time`` (X0) and ``lead_time`` (hours). The valid time is
+    taken from ``valid_time``, else ``forecast_reference_time + lead_time``;
+    ``time`` is never used as the valid time. Either value is None if unknown.
+    """
+    valid_time, lead_hours = None, None
+    try:
+        with xr.open_dataset(nc_file, decode_timedelta=False) as ds:
+            if "lead_time" in ds and ds["lead_time"].size == 1:
+                lead_val = np.asarray(ds["lead_time"].values).reshape(-1)[0]
+                if np.isfinite(lead_val):
+                    lead_hours = int(round(float(lead_val)))
+            valid_time = _scalar_datetime(ds, "valid_time")
+            ref_time = _scalar_datetime(ds, "forecast_reference_time")
+            if valid_time is None and ref_time is not None and lead_hours is not None:
+                valid_time = ref_time + timedelta(hours=lead_hours)
+    except (OSError, ValueError, TypeError) as exc:
+        print(f"[WARNING] Could not read time metadata from '{nc_file}': {exc}")
+    return valid_time, lead_hours
+
+
 def resolve_file_pairs(
     fcst_dir: str, truth_dir: str
 ) -> tuple[list[str], list[str], list[int]]:
     """
     Pairs forecast files with ground truth files.
+    The truth valid time comes from the forecast file's ``valid_time`` (or
+    ``forecast_reference_time`` + ``lead_time``) when present; otherwise from the path, where the directory (or
+    legacy filename) date/cycle is the forecast initial time X0 and fLLL is the
+    lead in hours, so truth valid time = X0 + LLL h.
     Supports directory structures like:
     - output/20260101/t12z/fcst.0p25.f024.nc
     - output/aida.20260101.t12z.0p25.f024.nc
@@ -332,12 +380,27 @@ def resolve_file_pairs(
                 elif re.match(r"^t\d{2}z$", part):
                     cycle_str = part.replace("t", "").replace("z", "")
 
-        if date_str is None or cycle_str is None or lead_hr is None:
-            continue
+        # Filename/directory convention: X0 = date/cycle, truth = X0 + lead
+        dt_truth = None
+        if date_str is not None and cycle_str is not None and lead_hr is not None:
+            dt_base = datetime.strptime(f"{date_str}{cycle_str}", "%Y%m%d%H")
+            dt_truth = dt_base + timedelta(hours=lead_hr)
 
-        # Compute ground truth file target timestamp
-        dt_base = datetime.strptime(f"{date_str}{cycle_str}", "%Y%m%d%H")
-        dt_truth = dt_base + timedelta(hours=lead_hr)
+        # Prefer the time metadata stored in the forecast file itself
+        meta_valid, meta_lead = read_forecast_time_metadata(f_path)
+        if meta_valid is not None:
+            if dt_truth is not None and meta_valid != dt_truth:
+                print(
+                    f"[WARNING] '{base_name}': file time {meta_valid:%Y-%m-%d %H:%M} "
+                    f"differs from the path convention {dt_truth:%Y-%m-%d %H:%M}; "
+                    "using the file time."
+                )
+            dt_truth = meta_valid
+        if meta_lead is not None:
+            lead_hr = meta_lead
+
+        if dt_truth is None or lead_hr is None:
+            continue
 
         truth_tag = dt_truth.strftime("%Y%m%d.t%Hz")
         truth_file = os.path.join(
