@@ -1,161 +1,199 @@
-# starviewerweathermodel
-echo "# starviewerweathermodel" >> README.md
-git init
-git add README.md
-git commit -m "first commit"
-git branch -M develop
-git remote add origin https://github.com/weihuang-jedi/starviewerweathermodel.git
-git push -u origin develop
+# AIDA: a graph neural network weather model on an icosahedral mesh
 
-0. setup env
+AIDA (Atmospheric Icosahedral Data Assimilation) is a research prototype in PyTorch. It has two goals:
 
-   EAGLEhome=/scratch5/purged/Wei.Huang/src/EAGLE
-   source ${EAGLEhome}/conda/etc/profile.d/conda.sh
-   eval "$(mamba shell hook --shell bash)"
-   mamba activate anemoi
+1. **Forecasting:** a graph neural network (GNN) steps the global atmosphere forward 6 hours at a time.
+2. **Data assimilation:** differentiable satellite observation operators sit inside the training loss, so radiance misfits can shape the model state directly.
 
-1. build graph mesh
+It runs on an M6 icosahedral mesh (40,962 nodes, 32 terrain-following levels), which avoids the pole singularities of a latitude-longitude grid.
 
-   for lvl in 0 1 2 3 4 5 6
-   do
-      python build_icosahedral_mesh.py -k ${lvl} -o graph-grid
-   done
+## Status
 
-   python build_icosahedral_hierarchy.py -k 4 -o graph-grid
+This is work in progress. Please read this before using the code or any results.
 
-2. check connection
+| Part | State |
+|---|---|
+| Mesh, GFS preprocessing, Zarr packing | Written and in use |
+| Training and forecast code | Written; the model is due to be retrained after a pipeline audit |
+| Satellite radiance losses | AMSU-A and IASI are connected; seven more operators are written but not yet connected |
+| **Observations** | **Synthetic.** `data/fetch_all_nnja_data.py` downloads NOAA GDAS BUFR files but does not decode them. The values it writes are random draws around climatological profiles, and the output files are tagged `data_provenance = "SYNTHETIC"`. |
+| Verified skill | None claimed yet |
 
-   python check_pt_graph.py -f graph-grid/icosahedral_edge_index_m6.pt
-   python verify_boundary_connectivity.py
+The [pipeline audit](docs/pipeline_audit_plan.md) found that earlier training runs used the input state as the target and had errors in the loss scaling. Those are fixed in the code, but scores from earlier checkpoints, including any in older slides or notes, are not a measure of forecast or assimilation skill.
 
-3. append static geography data to mesh
+## How it works
 
-   for lvl in 0 1 2 3 4 5 6
-   do
-      python append_static_to_icosahedral.py \
-         --mesh graph-grid/global_icosahedral_mesh_m${lvl}.nc \
-         --etopo /scratch4/NAGAPE/epic/Wei.Huang/src/starviewergraphcast/data/etopo/ETOPO_2022_v1_60s_N90W180_geoid.nc
-   done
+```
+GFS 0.25-degree GRIB2
+  -> terrain-following heights (32 levels)
+  -> icosahedral mesh, log-state variables
+  -> chunked Zarr store
+  -> GNN training:  [X(t-6h), X(t)] -> X(t+6h)
+  -> forecast rollout in 6 h steps
+  -> verification and regridding to latitude-longitude
+```
 
-4. interpolate to icosahedral grid
+### State variables
 
-   4.1 interpolate to terrain following height grid:
-       python interpolate_to_terrain_heights.py \
-          --etopo /scratch4/NAGAPE/epic/Wei.Huang/src/starviewergraphcast/data/etopo/ETOPO_2022_v1_60s_N90W180_geoid.nc \
-          --input tmp_20240101_gfs.t00z.pgrb2b.1p00.f000 \
-          --output terrain-regular-grid/gfs.20240101.t00z.1p00.f000.nc
+The model state is `[ln T, u, v, w, q, ln rho, ln p]`. Using logarithms keeps temperature, density and pressure positive, and makes the ideal gas law linear:
 
-   python interpolate2icosahedral.py \
-      --input gfs.20210101.t00z.1p00.f000.nc \
-      --mesh ../graph/graph-grid/global_icosahedral_mesh_m4.nc \
-      --output icosahedral-grid/global_icosahedral_m4.20210101.t00z.1p00.f000.nc
+```
+ln p = ln rho + ln R_d + ln T
+```
 
-5. pack to Zarr
+### Model
 
-   python pack_icosahedral_zarr.py -o starviewergraphcast-zarr/global_icosahedral_m4.zarr -c 32 -l 3
+- **Input:** two time levels of the seven variables, plus elevation, land-sea mask, surface roughness and the Coriolis parameter.
+- **Network:** 8 message-passing layers with 256 hidden channels, using horizontal mesh edges and vertical edges between levels.
+- **Output:** a bounded increment added to the current state, followed by physical limits on each variable.
+- **Pentagons:** the 12 five-neighbor nodes of the mesh get special treatment to prevent local artifacts.
 
-6. build graph
+### Loss
 
-7. train
+| Term | Purpose |
+|---|---|
+| State error | Fit to the GFS analysis 6 h ahead |
+| Wind kinetic energy and direction | Realistic wind speed and direction |
+| Horizontal and vertical momentum residuals | Dynamical consistency |
+| Mass continuity residual | Mass conservation |
+| Pressure Laplacian and pentagon smoothness | Suppress grid-scale noise |
+| Conventional and radiance misfits | Fit to observations (synthetic for now) |
 
-   python python training_on_icosahedral_grid.py -c config.yaml
+The physics terms are soft penalties: they encourage balance but do not enforce it exactly.
 
-   check GPU performance: nvidia-smi -l 1
+### Satellite observation operators
 
-   check zarr file:
-      python -c "import xarray as xr; ds = xr.open_zarr('/scratch4/NAGAPE/epic/Wei.Huang/src/starviewergraphcast/data/starviewergraphcast-zarr/global_icosahedral_m4.zarr'); print([v for v in ds.data_vars if 'icosahedral' in v or len(ds[v].dims) >= 2])"
-['elevation', 'face_nodes', 'icosahedral_mesh', 'land_sea_mask', 'p_icosahedral', 'q_icosahedral', 't_icosahedral', 'u_icosahedral', 'v_icosahedral', 'w_icosahedral', 'x_cartesian', 'y_cartesian', 'z_cartesian']
+A satellite channel sees a deep layer of the atmosphere, not a single point. The AMSU-A operator, for example, turns a model temperature profile into simulated brightness temperatures with a Gaussian weighting function centered on each channel's peak height:
 
-   Training notes (current entry point: `cd src && python -u scripts/train_aida_surrogate.py -c configs/config.yaml`, or `sbatch training.slurm`):
+```
+Tb_sim(c) = sum over levels k of  W_c(k) * T(k),   where the weights sum to 1
+```
 
-   - Samples are 6 h forecast pairs `[X(t-6h), X(t)] -> X(t+6h)`, the same as the forecast rollout. Windows that cross a gap in the Zarr time axis are skipped (the kept/skipped counts are printed at start-up).
-   - `dataset.rollout_steps` (1 or 2, default 1): 2 adds a t+12h push-forward loss on `[X(t), X_pred(t+6h)]`, at roughly 2x the activation memory.
-   - A missing `paths.zarr_path` is an error. `--synthetic` runs a dry run on random data, writes `*_synthetic.pt` checkpoints and never resumes.
-   - `model.num_levels` is authoritative; `mesh.num_levels` is a legacy alias and must match if set. The Zarr level count must match too.
-   - Checkpoints carry `format_version`. Training refuses to resume from older checkpoints (no `format_version`); remove `training.resume_checkpoint` and move an old `checkpoints/aida_gnn.pt` away, because training otherwise resumes from `paths.checkpoint_path`. The forecast only warns.
-   - Pentagons are mesh nodes 0-11; training and forecast check their latitudes and stop if the mesh ordering differs.
-   - `append_static_to_icosahedral.py` now matches the mesh longitudes to the ETOPO convention (the western hemisphere previously got elevation 0 / land). Regenerate the mesh static fields, then the logstate files, then the Zarr store before retraining.
+The operators are plain PyTorch, so gradients flow from the radiance misfit back to the network. They are simplified and do not replace a radiative transfer model such as CRTM or RTTOV.
 
+- **In the training loss:** AMSU-A (15 channels), IASI (30-channel subset)
+- **Written, not yet connected:** HMS, ATMS, CrIS, SEVIRI, GOES all-sky, GOES clear-sky, Himawari AHI clear-sky
 
-8. forecast/inference
+## Repository layout
 
-   8.0 Prepare a 2-step initial condition NetCDF file for GraphCast from 3D icosahedral inputs.
+| Path | Contents |
+|---|---|
+| `graph/` | Icosahedral mesh and graph construction, static fields |
+| `data/` | GFS download, interpolation, Zarr packing, observation files |
+| `src/models/` | GNN, loss, dataset, satellite operators |
+| `src/scripts/` | Training and forecast rollout |
+| `src/utils/` | Verification, regridding, plotting |
+| `src/configs/config.yaml` | Model, training and loss settings |
+| `docs/` | Pipeline audit |
 
-       python make_init.py \
-          -p gim/global_icosahedral_m4.20260131.t18z.1p00.f000.nc \
-          -c gim/global_icosahedral_m4.20260201.t00z.1p00.f000.nc \
-          -o src/init_icosahedral_m4.20260201.t00z.1p00.f000.nc
+## Quick start
 
+### 1. Environment
 
-   8.1 Make forecast
+The scripts expect a conda or mamba environment named `anemoi` with PyTorch, xarray and Zarr. The GFS download uses the AWS CLI. The Slurm scripts contain account and partition names for NOAA HPC, so change those for your system.
 
-       python starviewergraphcast_forecast.py \
-          -c config_inference.yaml \
-          -m lightning_logs/version_6/checkpoints/epoch=1-step=2916.ckpt \
-          -s 12 \
-          -o first_test_forecast.nc
+```bash
+cp svg.local.env.example svg.local.env   # then edit the paths
+source svg.env
+```
 
-   8.2 check checkpoints
+### 2. Build the mesh
 
-       python -c "import torch; ckpt = torch.load('lightning_logs/version_7/checkpoints/epoch=1-step=2916.ckpt', map_location='cpu'); print(ckpt['hyper_parameters'])"
+```bash
+cd "$SVGHOME/graph"
+python build_icosahedral_mesh.py -k 6 -o graph-grid
+python check_pt_graph.py -f graph-grid/icosahedral_edge_index_m6.pt
+python verify_boundary_connectivity.py \
+  -e graph-grid/icosahedral_edge_index_m6.pt \
+  -m graph-grid/global_icosahedral_mesh_m6.nc
+python append_static_to_icosahedral.py \
+  -m graph-grid/global_icosahedral_mesh_m6.nc -e "$ETOPO_FILE"
+```
 
-   8.3 evaluation
+### 3. Prepare the data
 
-       (anemoi) [Wei.Huang@ufe02 src]$ python ../utils/evaluate_acc.py -t "../data/gim/global_icosahedral_m4.20260201.t12z.1p00.f000.nc ../data/gim/global_icosahedral_m4.20260201.t18z.1p00.f000.nc ../data/gim/global_icosahedral_m4.20260202.t00z.1p00.f000.nc ../data/gim/global_icosahedral_m4.20260202.t06z.1p00.f000.nc ../data/gim/global_icosahedral_m4.20260202.t12z.1p00.f000.nc ../data/gim/global_icosahedral_m4.20260202.t18z.1p00.f000.nc ../data/gim/global_icosahedral_m4.20260203.t00z.1p00.f000.nc ../data/gim/global_icosahedral_m4.20260203.t06z.1p00.f000.nc ../data/gim/global_icosahedral_m4.20260203.t12z.1p00.f000.nc" -p forecast_icosahedral_m4.20260201.t00z.1p00.nc
-Loading forecast rollout and ground truth records...
-/scratch4/NAGAPE/epic/Wei.Huang/src/starviewergraphcast/src/../utils/evaluate_acc.py:31: FutureWarning: In a future version of xarray the default value for coords will change from coords='different' to coords='minimal'. This is likely to lead to different results when multiple datasets have matching variables with overlapping values. To opt in to new defaults and get rid of these warnings now use `set_options(use_new_combine_kwarg_defaults=True) or set coords explicitly.
-  self.ds_true = xr.open_mfdataset(
-Aligning matching timestamps across files...
- -> Detected default 1970 timestamps in forecast. Reconstructing real datetimes...
- -> Found 9 aligned overlapping forecast steps for evaluation.
- -> Mapping True Variable Core: 'v_icosahedral'
- -> Mapping Predicted Variable Core: 'v_icosahedral'
+```bash
+cd "$SVGHOME/data"
+sbatch get_data.sh       # training period: GFS -> terrain-following -> icosahedral
+sbatch get_truth.sh      # verification period
+sbatch pack-data.sh      # after get_data.sh finishes: pack into Zarr
+sbatch download.slurm    # observation files (synthetic values, see Status)
+```
 
-Calculating Diurnal-Corrected Anomaly Correlation Coefficient (ACC) step drift...
-===================================================================================================================
-Lead Time       | Forecast Frame (UTC)      | Ground Truth Frame (UTC)  | ACC
-===================================================================================================================
-+12 Hours        | 2026-02-01 12:00:00       | 2026-02-01 12:00:00       | 0.1711
-+18 Hours        | 2026-02-01 18:00:00       | 2026-02-01 18:00:00       | 0.0466
-+24 Hours        | 2026-02-02 00:00:00       | 2026-02-02 00:00:00       | 0.0227
-+30 Hours        | 2026-02-02 06:00:00       | 2026-02-02 06:00:00       | 0.0150
-+36 Hours        | 2026-02-02 12:00:00       | 2026-02-02 12:00:00       | -0.0603
-+42 Hours        | 2026-02-02 18:00:00       | 2026-02-02 18:00:00       | -0.0172
-+48 Hours        | 2026-02-03 00:00:00       | 2026-02-03 00:00:00       | -0.0080
-+54 Hours        | 2026-02-03 06:00:00       | 2026-02-03 06:00:00       | -0.0067
-+60 Hours        | 2026-02-03 12:00:00       | 2026-02-03 12:00:00       | -0.0000
-===================================================================================================================
+### 4. Train
 
+```bash
+cd "$SVGHOME/src"
+sbatch training.slurm
+# or directly:
+python -u scripts/train_aida_surrogate.py -c configs/config.yaml
+```
 
-9. reconstruct lat-lon grid
+- `--synthetic` runs a quick check on random data without the Zarr store.
+- `dataset.rollout_steps: 2` adds a 12 h rollout loss, at about twice the activation memory.
+- Checkpoints from before the audit fixes cannot be resumed.
 
-   python ../utils/icosahedral2regular.py \
-      -i gim/global_icosahedral_m4.20260201.t00z.1p00.f000.nc \
-      -o reconstructed_global.t00z.1p00.f000.nc
-      -r 1.0
+### 5. Forecast
 
+Edit the start date in `forecast.slurm`, then submit it:
 
-   python ../utils/icosahedral2regular.py \
-      -i forecast_icosahedral_m4.20260201.t00z.1p00.nc \
-      -o reconstructed_forecast.20260201.t00z.1p00.nc \
-      -r 1.0
-   
+```bash
+sbatch forecast.slurm
+```
 
-10. compare with original lat-lon grid data
+To run it directly, give the states 6 hours before and at the start time:
 
-    python ../../utils/plot_comparison.py \
-       --original ../../utils/regular_init_20000701T00.nc \
-       --reconstructed reconstructed_forecast_20000701T00.nc \
-       --image comparison_july_2000_icosahedral_forecast.png \
-       --time_index 0
+```bash
+python scripts/run_aida_forecast.py \
+  -e ../graph/graph-grid/icosahedral_edge_index_m6.pt \
+  -k checkpoints/aida_gnn.pt \
+  -s 20 \
+  -m ../data/icosahedral-truth/icosahedral_logstate_m6.20260101.t06z.0p25.f000.nc \
+  -z ../data/icosahedral-truth/icosahedral_logstate_m6.20260101.t12z.0p25.f000.nc \
+  -o "output/20260101/t12z/fcst.0p25.f{lead:03d}.nc"
+```
 
-11. plot icosahedral gripython ../utils/plot_regular_grid.py -f python ../utils/plot_regular_grid.py -f d data
+Directories are named for the start time, and `fLLL` is the lead time in hours.
 
-    python plot_icosahedral_grid_data.py -f gim/global_icosahedral_m4.20260201.t00z.1p00.f000.nc -v p_icosahedral --height 2
+### 6. Verify and plot
 
-Opening dataset: gim/global_icosahedral_m4.20260201.t00z.1p00.f000.nc
-Extracting 'p_icosahedral' data at height index 2...
+```bash
+# Scores for one lead time
+python utils/evaluate_aida_forecast.py \
+  -f output/20260101/t12z/fcst.0p25.f024.nc \
+  -t ../data/icosahedral-truth/icosahedral_logstate_m6.20260102.t12z.0p25.f000.nc \
+  -c metrics_f024.csv
 
-    python ../utils/plot_regular_grid.py -f reconstructed_global.t00z.1p00.f000.nc -v p --height 2
+# Forecast, truth and error maps at one level
+python utils/plot_forecast_panel_comparison.py \
+  -f output/20260101/t12z/fcst.0p25.f024.nc \
+  -t ../data/icosahedral-truth/icosahedral_logstate_m6.20260102.t12z.0p25.f000.nc \
+  -z ../data/icosahedral-truth/icosahedral_logstate_m6.20260101.t12z.0p25.f000.nc \
+  -l 10 -o comparison.png
 
-    python ../utils/plot_regular_grid.py -f reconstructed_forecast.20260201.t00z.1p00.nc  -v p --height 2
+# Regrid to 1-degree latitude-longitude
+python utils/icosahedral2regular.py \
+  -i output/20260101/t12z/fcst.0p25.f024.nc -o fcst_f024_latlon.nc -r 1.0
+```
+
+The `ACC` in these scores is a pattern correlation with the spatial mean removed, not a climatology-based anomaly correlation. It is not comparable with published ACC values.
+
+## Roadmap
+
+1. Replace the synthetic observations with real ones. Brightband's AI-ready NOAA-NASA Joint Archive (NNJA-AI) is the first candidate, because it needs no BUFR decoding.
+2. Retrain with the audited code, and compare against persistence and GFS forecasts.
+3. Add quality control and bias correction for real radiances.
+4. Connect the remaining satellite operators.
+5. Add climatology-based verification.
+
+## Related work
+
+[starviewerdataassimilation](https://github.com/weihuang-jedi/starviewerdataassimilation) holds the earlier data assimilation experiments. They include small 3D-Var prototypes that read surface and radiosonde observations from NNJA-AI.
+
+## Contributing
+
+Branch from `develop`. Python must pass `uvx ruff check .` and `uvx ruff format --check .`, and shell scripts must pass `shellcheck`. See [CLAUDE.md](CLAUDE.md) for details.
+
+## Author
+
+Wei Huang ([@huangwei0123](https://github.com/huangwei0123))
